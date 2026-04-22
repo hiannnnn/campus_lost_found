@@ -1,8 +1,15 @@
 {% extends "base.html" %}
 
-{% block title %}后台管理 - 校园失物招领系统{% endblock %}
+{% block title %}后台管理{% endblock %}
 
 {% block content %}
+<div class="panel admin-topbar">
+    <div class="panel-header">
+        <h2>后台管理</h2>
+        <a class="btn btn-secondary btn-small" href="{{ url_for('admin_logout') }}">退出登录</a>
+    </div>
+</div>
+
 <div class="grid-two">
     <div class="panel">
         <div class="panel-header">

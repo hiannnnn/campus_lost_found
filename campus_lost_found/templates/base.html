@@ -2,45 +2,98 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}山东建筑大学校园失物招领系统{% endblock %}</title>
+    <title>{% block title %}校园失物系统{% endblock %}</title>
+
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+
+    <style>
+        /* ===== 顶部导航栏 ===== */
+        .header {
+            display: flex;
+            align-items: center;
+            padding: 15px 30px;
+            background: linear-gradient(135deg, #6c8ed9, #4f6fcf);
+            color: white;
+        }
+
+        .logo {
+            width: 60px;
+            height: 60px;
+            margin-right: 15px;
+            border-radius: 50%;
+            object-fit: cover;
+            background: white;
+        }
+
+        .title-box {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .title-cn {
+            font-size: 20px;
+            font-weight: bold;
+        }
+
+        .title-en {
+            font-size: 13px;
+            opacity: 0.8;
+        }
+
+        .nav {
+            margin-left: auto;
+        }
+
+        .nav a {
+            color: white;
+            margin-left: 20px;
+            text-decoration: none;
+            font-size: 14px;
+        }
+
+        .nav a:hover {
+            text-decoration: underline;
+        }
+
+        /* 页面主体 */
+        .container {
+            padding: 20px 40px;
+        }
+    </style>
 </head>
+
 <body>
-    <header class="topbar">
-        <div class="container topbar-inner">
-            <div class="brand">
-                <img class="brand-logo-img" src="{{ url_for('static', filename='images/sduj_logo.png') }}" alt="校徽">
-                <div>
-                    <div class="brand-title">山东建筑大学校园失物招领与寻物匹配智能管理系统</div>
-                    <div class="brand-subtitle">Shandong Jianzhu University Lost &amp; Found Smart Management System</div>
-                </div>
-            </div>
 
-            <nav class="nav">
-                <a href="{{ url_for('index') }}">首页</a>
-                <a href="{{ url_for('publish', kind='lost') }}">发布失物</a>
-                <a href="{{ url_for('publish', kind='found') }}">发布招领</a>
-                <a href="{{ url_for('list_items', kind='lost') }}">失物大厅</a>
-                <a href="{{ url_for('list_items', kind='found') }}">招领大厅</a>
-                <a href="{{ url_for('match_page') }}">智能匹配</a>
-                <a href="{{ url_for('manage_lookup') }}">我的信息管理</a>
-                <a href="{{ url_for('admin') }}">后台管理</a>
-            </nav>
-        </div>
-    </header>
+<!-- ===== 顶部 ===== -->
+<div class="header">
 
-    <main class="container page">
-        {% with messages = get_flashed_messages(with_categories=true) %}
-            {% if messages %}
-                <div class="flash-group">
-                    {% for category, message in messages %}
-                        <div class="flash flash-{{ category }}">{{ message }}</div>
-                    {% endfor %}
-                </div>
-            {% endif %}
-        {% endwith %}
-        {% block content %}{% endblock %}
-    </main>
+    <!-- 校徽 -->
+    <img src="{{ url_for('static', filename='images/logo.png') }}" class="logo">
+
+    <!-- 标题 -->
+    <div class="title-box">
+        <div class="title-cn">山东建筑大学校园失物招领系统</div>
+        <div class="title-en">Shandong Jianzhu University Lost & Found System</div>
+    </div>
+
+    <!-- 导航 -->
+    <div class="nav">
+        <a href="/">首页</a>
+        <a href="/publish_lost">发布失物</a>
+        <a href="/publish_found">发布招领</a>
+        <a href="/list/lost">失物大厅</a>
+        <a href="/list/found">招领大厅</a>
+        <a href="/match">智能匹配</a>
+        <a href="/admin">后台管理</a>
+    </div>
+
+</div>
+
+<!-- ===== 内容区 ===== -->
+<div class="container">
+    {% block content %}
+    {% endblock %}
+</div>
+
 </body>
 </html>

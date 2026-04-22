@@ -1,268 +1,63 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>校园失物招领系统</title>
-    <style>
-        * { box-sizing: border-box; }
-        body {
-            margin: 0;
-            font-family: "Microsoft YaHei", Arial, sans-serif;
-            background: #f5f7fb;
-            color: #2c3e50;
-        }
-        a { text-decoration: none; color: inherit; }
-        .container { width: min(1200px, 92%); margin: 0 auto; }
+{% extends "base.html" %}
 
-        .topbar {
-            background: linear-gradient(135deg, #5b8fd6, #80aee8);
-            color: #fff;
-            box-shadow: 0 8px 24px rgba(63, 99, 153, 0.16);
-        }
-        .topbar-inner {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 24px;
-            padding: 18px 0;
-        }
-        .brand {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-        }
-        .brand-logo {
-            width: 52px;
-            height: 52px;
-            border-radius: 16px;
-            background: rgba(255, 255, 255, 0.18);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 28px;
-            font-weight: bold;
-        }
-        .brand-title {
-            font-size: 22px;
-            font-weight: bold;
-        }
-        .brand-subtitle {
-            font-size: 13px;
-            opacity: 0.9;
-            margin-top: 4px;
-        }
-        .nav {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
-        .nav a {
-            padding: 10px 14px;
-            border-radius: 12px;
-            background: rgba(255, 255, 255, 0.12);
-        }
+{% block title %}首页 - 山东建筑大学校园失物招领系统{% endblock %}
 
-        .page { padding: 28px 0 40px; }
-
-        .hero {
-            display: grid;
-            grid-template-columns: 1.2fr 1fr;
-            gap: 24px;
-            margin-bottom: 24px;
-        }
-        .hero-text, .hero-panel, .panel {
-            background: #fff;
-            border-radius: 20px;
-            padding: 24px;
-            box-shadow: 0 10px 30px rgba(72, 93, 131, 0.08);
-        }
-        .hero-text h1 {
-            margin-top: 0;
-            font-size: 34px;
-            margin-bottom: 12px;
-        }
-        .hero-text p {
-            line-height: 1.8;
-            color: #607080;
-        }
-        .hero-actions {
-            display: flex;
-            gap: 12px;
-            margin-top: 18px;
-        }
-        .btn {
-            display: inline-block;
-            border: none;
-            cursor: pointer;
-            border-radius: 12px;
-            padding: 12px 18px;
-            font-size: 15px;
-        }
-        .btn-primary {
-            background: #5d8fda;
-            color: #fff;
-        }
-        .btn-secondary {
-            background: #eef3f9;
-            color: #3f5e82;
-        }
-
-        .hero-panel {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 16px;
-        }
-        .stat-card {
-            background: #f8fbff;
-            border: 1px solid #e6eef8;
-            border-radius: 16px;
-            padding: 20px;
-            text-align: center;
-        }
-        .stat-num {
-            font-size: 28px;
-            font-weight: bold;
-            color: #406ab2;
-        }
-        .stat-label {
-            margin-top: 8px;
-            color: #607080;
-        }
-
-        .grid-two {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 24px;
-        }
-        .panel-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 18px;
-        }
-        .panel-header h2 { margin: 0; }
-
-        .list-simple {
-            display: flex;
-            flex-direction: column;
-            gap: 14px;
-        }
-        .simple-item {
-            padding: 14px 16px;
-            border-radius: 14px;
-            background: #f8fafc;
-            border: 1px solid #edf1f5;
-        }
-        .simple-title {
-            font-weight: bold;
-            margin-bottom: 6px;
-        }
-        .simple-meta {
-            color: #6d7d8d;
-            font-size: 14px;
-        }
-
-        @media (max-width: 960px) {
-            .hero, .grid-two {
-                grid-template-columns: 1fr;
-            }
-            .topbar-inner {
-                flex-direction: column;
-                align-items: flex-start;
-            }
-            .nav { width: 100%; }
-        }
-    </style>
-</head>
-<body>
-    <header class="topbar">
-        <div class="container topbar-inner">
-            <div class="brand">
-                <div class="brand-logo">寻</div>
-                <div>
-                    <div class="brand-title">校园失物招领与寻物匹配智能管理系统</div>
-                    <div class="brand-subtitle">Campus Lost &amp; Found Smart Management System</div>
-                </div>
-            </div>
-
-            <nav class="nav">
-                <a href="/">首页</a>
-                <a href="/publish/lost">发布失物</a>
-                <a href="/publish/found">发布招领</a>
-                <a href="/list/lost">失物大厅</a>
-                <a href="/list/found">招领大厅</a>
-                <a href="/match">智能匹配</a>
-                <a href="/admin">后台管理</a>
-            </nav>
+{% block content %}
+<section class="hero">
+    <div class="hero-text">
+        <h1>面向校园真实场景的失物招领智能管理系统</h1>
+        <p>
+            解决校园失物信息分散、查找困难、匹配效率低的问题，
+            提供失物发布、招领管理、条件检索、智能匹配和后台管理等功能。
+        </p>
+        <div class="hero-actions">
+            <a class="btn btn-primary" href="{{ url_for('publish', kind='lost') }}">立即发布失物</a>
+            <a class="btn btn-secondary" href="{{ url_for('match_page') }}">查看匹配结果</a>
+            <a class="btn btn-secondary" href="{{ url_for('manage_lookup') }}">我的信息管理</a>
         </div>
-    </header>
+    </div>
 
-    <main class="container page">
-        <section class="hero">
-            <div class="hero-text">
-                <h1>面向校园真实场景的失物招领智能管理系统</h1>
-                <p>
-                    解决校园失物信息分散、查找困难、匹配效率低的问题，
-                    提供失物发布、招领管理、条件检索、智能匹配和后台管理等功能。
-                </p>
-                <div class="hero-actions">
-                    <a class="btn btn-primary" href="/publish/lost">立即发布失物</a>
-                    <a class="btn btn-secondary" href="/match">查看匹配结果</a>
-                </div>
-            </div>
+    <div class="hero-panel">
+        <div class="stat-card"><div class="stat-num">{{ lost_total }}</div><div class="stat-label">失物总数</div></div>
+        <div class="stat-card"><div class="stat-num">{{ found_total }}</div><div class="stat-label">招领总数</div></div>
+        <div class="stat-card"><div class="stat-num">{{ unresolved_lost }}</div><div class="stat-label">待找回</div></div>
+        <div class="stat-card"><div class="stat-num">{{ unclaimed_found }}</div><div class="stat-label">待认领</div></div>
+    </div>
+</section>
 
-            <div class="hero-panel">
-                <div class="stat-card">
-                    <div class="stat-num">{{ lost_total }}</div>
-                    <div class="stat-label">失物总数</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-num">{{ found_total }}</div>
-                    <div class="stat-label">招领总数</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-num">{{ unresolved_lost }}</div>
-                    <div class="stat-label">待找回</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-num">{{ unclaimed_found }}</div>
-                    <div class="stat-label">待认领</div>
-                </div>
-            </div>
-        </section>
+<section class="grid-two">
+    <div class="panel">
+        <div class="panel-header">
+            <h2>最新失物信息</h2>
+            <a href="{{ url_for('list_items', kind='lost') }}">查看全部</a>
+        </div>
+        <div class="list-simple">
+            {% for item in recent_lost %}
+            <a class="simple-item link-card" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">
+                <div class="simple-title">{{ item.item_name }}</div>
+                <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
+            </a>
+            {% else %}
+            <div class="empty-box">暂无数据</div>
+            {% endfor %}
+        </div>
+    </div>
 
-        <section class="grid-two">
-            <div class="panel">
-                <div class="panel-header">
-                    <h2>最新失物信息</h2>
-                    <a href="/list/lost">查看全部</a>
-                </div>
-                <div class="list-simple">
-                    {% for item in recent_lost %}
-                    <div class="simple-item">
-                        <div class="simple-title">{{ item.item_name }}</div>
-                        <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <h2>最新招领信息</h2>
-                    <a href="/list/found">查看全部</a>
-                </div>
-                <div class="list-simple">
-                    {% for item in recent_found %}
-                    <div class="simple-item">
-                        <div class="simple-title">{{ item.item_name }}</div>
-                        <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
-                    </div>
-                    {% endfor %}
-                </div>
-            </div>
-        </section>
-    </main>
-</body>
-</html>
+    <div class="panel">
+        <div class="panel-header">
+            <h2>最新招领信息</h2>
+            <a href="{{ url_for('list_items', kind='found') }}">查看全部</a>
+        </div>
+        <div class="list-simple">
+            {% for item in recent_found %}
+            <a class="simple-item link-card" href="{{ url_for('detail', kind='found', item_id=item.id) }}">
+                <div class="simple-title">{{ item.item_name }}</div>
+                <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
+            </a>
+            {% else %}
+            <div class="empty-box">暂无数据</div>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% endblock %}

@@ -108,26 +108,23 @@ def seed_demo_data():
     lost_count = db.execute("SELECT COUNT(*) AS c FROM lost_items").fetchone()["c"]
     found_count = db.execute("SELECT COUNT(*) AS c FROM found_items").fetchone()["c"]
 
-   if lost_count == 0:
+    if lost_count == 0:
         demo_lost = [
-            ("校园卡", "证件卡类", "蓝色", "2026-04-22", "图书馆三楼", "蓝色挂绳，透明卡套", "张 18800000001", "未找回", now_str(), None),
-            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯套", "陈 18800000005", "未找回", now_str(), None),
-            ("高数教材", "书本文具", "蓝白色", "2026-04-17", "博文201", "封面有姓名缩写", "赵 18800000004", "未找回", now_str(), None),
-            ("AirPods耳机盒", "电子产品", "白色", "2026-04-18", "操场", "白色耳机盒，外壳有贴纸", "王 18800000003", "未找回", now_str(), None),
-            ("黑色雨伞", "日用品", "黑色", "2026-04-19", "文苑门口", "长柄黑伞，伞柄有磨损", "李 18800000002", "未找回", now_str(), None),
+            ("校园卡", "证件卡类", "蓝色", "2026-04-22", "图书馆三楼", "蓝色挂绳，透明卡套", "张 18800000001", "未找回", now_str(), None, "A1B2C3"),
+            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯套", "陈 18800000005", "未找回", now_str(), None, "D4E5F6"),
+            ("高数教材", "书本文具", "蓝白色", "2026-04-17", "博文201", "封面有姓名缩写", "赵 18800000004", "未找回", now_str(), None, "G7H8J9"),
         ]
         db.executemany("""
             INSERT INTO lost_items (
-                item_name, category, color, event_date, location, description, contact, status, created_at, image_filename
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                item_name, category, color, event_date, location, description, contact, status, created_at, image_filename, manage_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, demo_lost)
 
     if found_count == 0:
         demo_found = [
-            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None),
-            ("白色耳机盒", "电子产品", "白色", "2026-04-18", "操场主席台附近", "疑似无线耳机盒", "失物站 18810000003", "待认领", now_str(), None),
-            ("黑色雨伞", "日用品", "黑色", "2026-04-19", "文苑一楼服务区", "长柄黑伞", "服务区 18810000002", "待认领", now_str(), None),
-            ("校园卡", "证件卡类", "蓝色", "2026-04-20", "图书馆三楼自习区", "挂有蓝色挂绳", "管理员 18810000001", "待认领", now_str(), None),
+            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None, "K1L2M3"),
+            ("白色耳机盒", "电子产品", "白色", "2026-04-18", "操场主席台附近", "疑似无线耳机盒", "失物站 18810000003", "待认领", now_str(), None, "N4P5Q6"),
+            ("校园卡", "证件卡类", "蓝色", "2026-04-20", "图书馆三楼自习区", "挂有蓝色挂绳", "管理员 18810000001", "待认领", now_str(), None, "R7S8T9"),
         ]
         db.executemany("""
             INSERT INTO found_items (

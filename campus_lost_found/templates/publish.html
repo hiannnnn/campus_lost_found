@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}发布信息 - 校园失物招领系统{% endblock %}
+{% block title %}发布信息{% endblock %}
 
 {% block content %}
 <div class="panel form-panel">
@@ -9,7 +9,7 @@
     <form method="post" enctype="multipart/form-data" class="form-grid">
         <div class="form-item">
             <label>物品名称</label>
-            <input type="text" name="item_name" placeholder="例如：校园卡、雨伞、耳机盒">
+            <input type="text" name="item_name">
         </div>
 
         <div class="form-item">
@@ -28,7 +28,7 @@
 
         <div class="form-item">
             <label>颜色</label>
-            <input type="text" name="color" placeholder="例如：黑色、白色、银色">
+            <input type="text" name="color">
         </div>
 
         <div class="form-item">
@@ -38,17 +38,17 @@
 
         <div class="form-item full">
             <label>{{ "丢失地点" if kind == "lost" else "拾取地点" }}</label>
-            <input type="text" name="location" placeholder="例如：图书馆三楼、第一食堂门口">
+            <input type="text" name="location">
         </div>
 
         <div class="form-item full">
             <label>物品描述</label>
-            <textarea name="description" rows="4" placeholder="请填写外观特征、挂件、品牌、细节等"></textarea>
+            <textarea name="description" rows="4"></textarea>
         </div>
 
         <div class="form-item full">
             <label>联系方式</label>
-            <input type="text" name="contact" placeholder="例如：张同学 188xxxx0001">
+            <input type="text" name="contact">
         </div>
 
         <div class="form-item full">
@@ -58,7 +58,6 @@
 
         <div class="form-actions full">
             <button class="btn btn-primary" type="submit">确认提交</button>
-            <a class="btn btn-secondary" href="{{ url_for('index') }}">返回首页</a>
         </div>
     </form>
 </div>

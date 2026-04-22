@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}智能匹配 - 校园失物招领系统{% endblock %}
+{% block title %}智能匹配{% endblock %}
 
 {% block content %}
 <div class="panel">
@@ -17,7 +17,7 @@
                 <p>地点：{{ row.lost.location }}</p>
                 <p>日期：{{ row.lost.event_date }}</p>
                 <p>描述：{{ row.lost.description or "暂无" }}</p>
-                <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='lost', item_id=row.lost.id) }}">查看失物详情</a>
+                <a class="btn btn-secondary btn-small mt-12" href="{{ url_for('detail', kind='lost', item_id=row.lost.id) }}">查看失物详情</a>
             </div>
 
             <div class="match-right">

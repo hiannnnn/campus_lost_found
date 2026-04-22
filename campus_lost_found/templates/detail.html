@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}详情 - 校园失物招领系统{% endblock %}
+
+{% block content %}
+<div class="panel detail-panel">
+    <div class="detail-layout">
+        <div class="detail-image-box">
+            {% if item.image_filename %}
+                <img class="detail-image" src="{{ url_for('static', filename='uploads/' ~ item.image_filename) }}" alt="物品图片">
+            {% else %}
+                <div class="no-image">暂无图片</div>
+            {% endif %}
+        </div>
+
+        <div class="detail-info">
+            <h2>{{ item.item_name }}</h2>
+            <div class="detail-tags">
+                <span class="badge">{{ item.status }}</span>
+                <span class="badge">{{ "失物信息" if kind == "lost" else "招领信息" }}</span>
+            </div>
+
+            <div class="detail-grid">
+                <div><strong>类别：</strong>{{ item.category }}</div>
+                <div><strong>颜色：</strong>{{ item.color or "未填写" }}</div>
+                <div><strong>日期：</strong>{{ item.event_date }}</div>
+                <div><strong>地点：</strong>{{ item.location }}</div>
+                <div class="full"><strong>联系方式：</strong>{{ item.contact }}</div>
+                <div class="full"><strong>描述：</strong>{{ item.description or "暂无详细描述" }}</div>
+            </div>
+
+            <div class="hero-actions mt-12">
+                <a class="btn btn-secondary" href="{{ url_for('list_items', kind=kind) }}">返回列表</a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

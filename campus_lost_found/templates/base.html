@@ -3,17 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}校园失物招领系统{% endblock %}</title>
+    <title>{% block title %}山东建筑大学校园失物招领系统{% endblock %}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
     <header class="topbar">
         <div class="container topbar-inner">
             <div class="brand">
-                <div class="brand-logo">寻</div>
+                <img class="brand-logo-img" src="{{ url_for('static', filename='images/sduj_logo.png') }}" alt="校徽">
                 <div>
-                    <div class="brand-title">校园失物招领与寻物匹配智能管理系统</div>
-                    <div class="brand-subtitle">Campus Lost &amp; Found Smart Management System</div>
+                    <div class="brand-title">山东建筑大学校园失物招领与寻物匹配智能管理系统</div>
+                    <div class="brand-subtitle">Shandong Jianzhu University Lost &amp; Found Smart Management System</div>
                 </div>
             </div>
 
@@ -24,6 +24,7 @@
                 <a href="{{ url_for('list_items', kind='lost') }}">失物大厅</a>
                 <a href="{{ url_for('list_items', kind='found') }}">招领大厅</a>
                 <a href="{{ url_for('match_page') }}">智能匹配</a>
+                <a href="{{ url_for('manage_lookup') }}">我的信息管理</a>
                 <a href="{{ url_for('admin') }}">后台管理</a>
             </nav>
         </div>
@@ -39,7 +40,6 @@
                 </div>
             {% endif %}
         {% endwith %}
-
         {% block content %}{% endblock %}
     </main>
 </body>

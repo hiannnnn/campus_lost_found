@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 
-{% block title %}信息大厅 - 校园失物招领系统{% endblock %}
+{% block title %}
+{{ "失物大厅" if kind == "lost" else "招领大厅" }}
+{% endblock %}
 
 {% block content %}
 <div class="panel">
@@ -22,15 +24,18 @@
                 <h3>{{ item.item_name }}</h3>
                 <span class="badge">{{ item.status }}</span>
             </div>
+
             <div class="item-meta">
                 <span>类别：{{ item.category }}</span>
                 <span>颜色：{{ item.color or "未填写" }}</span>
                 <span>日期：{{ item.event_date }}</span>
             </div>
+
             <div class="item-meta">
                 <span>地点：{{ item.location }}</span>
                 <span>联系人：{{ item.contact }}</span>
             </div>
+
             <p class="item-desc">{{ item.description or "暂无详细描述" }}</p>
         </a>
         {% else %}

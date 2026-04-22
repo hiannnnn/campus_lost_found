@@ -1,10 +1,11 @@
 import os
 import sqlite3
+import secrets
 from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from flask import Flask, g, render_template, request, redirect, url_for, flash
+from flask import Flask, g, render_template, request, redirect, url_for, flash, session
 from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -18,10 +19,11 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = "campus-lost-found-secret-key"
 app.config["UPLOAD_FOLDER"] = str(UPLOAD_FOLDER)
 
+# 管理员账号密码，后面你可以自己改
+ADMIN_USERNAME = "admin"
+ADMIN_PASSWORD = "123456"
 
-# =========================
-# 数据库工具
-# =========================
+
 def get_db():
     if "db" not in g:
         g.db = sqlite3.connect(DB_PATH)
@@ -42,6 +44,10 @@ def now_str():
 
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def generate_manage_code():
+    return secrets.token_hex(3).upper()  # 6位管理码
 
 
 def add_column_if_missing(table_name, column_name, column_def):
@@ -88,9 +94,10 @@ def init_db():
 
     db.commit()
 
-    # 补充图片字段
     add_column_if_missing("lost_items", "image_filename", "TEXT")
     add_column_if_missing("found_items", "image_filename", "TEXT")
+    add_column_if_missing("lost_items", "manage_code", "TEXT")
+    add_column_if_missing("found_items", "manage_code", "TEXT")
 
     seed_demo_data()
 
@@ -101,7 +108,7 @@ def seed_demo_data():
     lost_count = db.execute("SELECT COUNT(*) AS c FROM lost_items").fetchone()["c"]
     found_count = db.execute("SELECT COUNT(*) AS c FROM found_items").fetchone()["c"]
 
-    if lost_count == 0:
+   if lost_count == 0:
         demo_lost = [
             ("校园卡", "证件卡类", "蓝色", "2026-04-22", "图书馆三楼", "蓝色挂绳，透明卡套", "张 18800000001", "未找回", now_str(), None),
             ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯套", "陈 18800000005", "未找回", now_str(), None),
@@ -117,23 +124,20 @@ def seed_demo_data():
 
     if found_count == 0:
         demo_found = [
-            ("保温杯", "日用品", "银色", "2026-04-21", "教学楼B座服务台", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None),
+            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None),
             ("白色耳机盒", "电子产品", "白色", "2026-04-18", "操场主席台附近", "疑似无线耳机盒", "失物站 18810000003", "待认领", now_str(), None),
-            ("黑色雨伞", "日用品", "黑色", "2026-04-19", "食堂门口保安处", "长柄黑伞", "保卫处 18810000002", "待认领", now_str(), None),
+            ("黑色雨伞", "日用品", "黑色", "2026-04-19", "文苑一楼服务区", "长柄黑伞", "服务区 18810000002", "待认领", now_str(), None),
             ("校园卡", "证件卡类", "蓝色", "2026-04-20", "图书馆三楼自习区", "挂有蓝色挂绳", "管理员 18810000001", "待认领", now_str(), None),
         ]
         db.executemany("""
             INSERT INTO found_items (
-                item_name, category, color, event_date, location, description, contact, status, created_at, image_filename
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                item_name, category, color, event_date, location, description, contact, status, created_at, image_filename, manage_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, demo_found)
 
     db.commit()
 
 
-# =========================
-# 匹配逻辑
-# =========================
 def similarity(a, b):
     a = (a or "").strip().lower()
     b = (b or "").strip().lower()
@@ -172,7 +176,6 @@ def calc_match_score(lost, found):
 def save_uploaded_file(file_storage):
     if not file_storage or file_storage.filename == "":
         return None
-
     if not allowed_file(file_storage.filename):
         return None
 
@@ -183,9 +186,14 @@ def save_uploaded_file(file_storage):
     return unique_name
 
 
-# =========================
-# 路由
-# =========================
+def get_table_name(kind):
+    return "lost_items" if kind == "lost" else "found_items"
+
+
+def require_admin():
+    return session.get("is_admin") is True
+
+
 @app.route("/")
 def index():
     db = get_db()
@@ -228,25 +236,26 @@ def publish(kind):
             return render_template("publish.html", kind=kind)
 
         image_filename = save_uploaded_file(image_file)
+        manage_code = generate_manage_code()
 
         db = get_db()
+        table = get_table_name(kind)
 
-        if kind == "lost":
-            db.execute("""
-                INSERT INTO lost_items (
-                    item_name, category, color, event_date, location, description, contact, status, created_at, image_filename
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (item_name, category, color, event_date, location, description, contact, "未找回", now_str(), image_filename))
-        else:
-            db.execute("""
-                INSERT INTO found_items (
-                    item_name, category, color, event_date, location, description, contact, status, created_at, image_filename
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (item_name, category, color, event_date, location, description, contact, "待认领", now_str(), image_filename))
-
+        db.execute(f"""
+            INSERT INTO {table} (
+                item_name, category, color, event_date, location, description, contact, status, created_at, image_filename, manage_code
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            item_name, category, color, event_date, location, description, contact,
+            "未找回" if kind == "lost" else "待认领",
+            now_str(), image_filename, manage_code
+        ))
         db.commit()
-        flash("信息发布成功。", "success")
-        return redirect(url_for("list_items", kind=kind))
+
+        item_id = db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+
+        flash(f"发布成功！信息ID：{item_id}，管理码：{manage_code}。请截图保存，后续删除或修改状态需要使用。", "success")
+        return redirect(url_for("detail", kind=kind, item_id=item_id))
 
     return render_template("publish.html", kind=kind)
 
@@ -260,7 +269,7 @@ def list_items(kind):
     category = request.args.get("category", "").strip()
     location = request.args.get("location", "").strip()
 
-    table = "lost_items" if kind == "lost" else "found_items"
+    table = get_table_name(kind)
     sql = f"SELECT * FROM {table} WHERE 1=1"
     params = []
 
@@ -281,14 +290,7 @@ def list_items(kind):
     db = get_db()
     items = db.execute(sql, params).fetchall()
 
-    return render_template(
-        "list.html",
-        kind=kind,
-        items=items,
-        keyword=keyword,
-        category=category,
-        location=location
-    )
+    return render_template("list.html", kind=kind, items=items, keyword=keyword, category=category, location=location)
 
 
 @app.route("/detail/<kind>/<int:item_id>")
@@ -296,7 +298,7 @@ def detail(kind, item_id):
     if kind not in {"lost", "found"}:
         return redirect(url_for("index"))
 
-    table = "lost_items" if kind == "lost" else "found_items"
+    table = get_table_name(kind)
     db = get_db()
     item = db.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
 
@@ -326,18 +328,106 @@ def match_page():
                 })
 
         candidates.sort(key=lambda x: x["score"], reverse=True)
-
         if candidates:
-            results.append({
-                "lost": lost,
-                "candidates": candidates[:3]
-            })
+            results.append({"lost": lost, "candidates": candidates[:3]})
 
     return render_template("match.html", results=results)
 
 
+@app.route("/manage", methods=["GET", "POST"])
+def manage_lookup():
+    item = None
+    kind = None
+
+    if request.method == "POST":
+        kind = request.form.get("kind", "").strip()
+        item_id = request.form.get("item_id", "").strip()
+        manage_code = request.form.get("manage_code", "").strip().upper()
+
+        if kind not in {"lost", "found"} or not item_id or not manage_code:
+            flash("请完整填写信息类型、信息ID和管理码。", "error")
+            return render_template("manage_lookup.html", item=None)
+
+        table = get_table_name(kind)
+        db = get_db()
+        item = db.execute(
+            f"SELECT * FROM {table} WHERE id = ? AND manage_code = ?",
+            (item_id, manage_code)
+        ).fetchone()
+
+        if not item:
+            flash("未找到对应信息，或管理码错误。", "error")
+            return render_template("manage_lookup.html", item=None)
+
+        return render_template("manage_lookup.html", item=item, kind=kind)
+
+    return render_template("manage_lookup.html", item=None)
+
+
+@app.route("/manage/action/<kind>/<int:item_id>", methods=["POST"])
+def manage_action(kind, item_id):
+    if kind not in {"lost", "found"}:
+        return redirect(url_for("manage_lookup"))
+
+    manage_code = request.form.get("manage_code", "").strip().upper()
+    action = request.form.get("action", "").strip()
+    new_status = request.form.get("status", "").strip()
+
+    table = get_table_name(kind)
+    db = get_db()
+    item = db.execute(
+        f"SELECT * FROM {table} WHERE id = ? AND manage_code = ?",
+        (item_id, manage_code)
+    ).fetchone()
+
+    if not item:
+        flash("操作失败，管理码错误。", "error")
+        return redirect(url_for("manage_lookup"))
+
+    if action == "delete":
+        db.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+        db.commit()
+        flash("删除成功。", "success")
+        return redirect(url_for("manage_lookup"))
+
+    if action == "status":
+        db.execute(f"UPDATE {table} SET status = ? WHERE id = ?", (new_status, item_id))
+        db.commit()
+        flash("状态更新成功。", "success")
+        return redirect(url_for("detail", kind=kind, item_id=item_id))
+
+    flash("未知操作。", "error")
+    return redirect(url_for("manage_lookup"))
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "").strip()
+
+        if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+            session["is_admin"] = True
+            flash("管理员登录成功。", "success")
+            return redirect(url_for("admin"))
+        else:
+            flash("账号或密码错误。", "error")
+
+    return render_template("admin_login.html")
+
+
+@app.route("/admin/logout")
+def admin_logout():
+    session.pop("is_admin", None)
+    flash("已退出管理员登录。", "success")
+    return redirect(url_for("index"))
+
+
 @app.route("/admin")
 def admin():
+    if not require_admin():
+        return redirect(url_for("admin_login"))
+
     db = get_db()
     lost_items = db.execute("SELECT * FROM lost_items ORDER BY id DESC").fetchall()
     found_items = db.execute("SELECT * FROM found_items ORDER BY id DESC").fetchall()
@@ -346,11 +436,14 @@ def admin():
 
 @app.route("/status/<kind>/<int:item_id>", methods=["POST"])
 def update_status(kind, item_id):
+    if not require_admin():
+        return redirect(url_for("admin_login"))
+
     if kind not in {"lost", "found"}:
         return redirect(url_for("admin"))
 
     new_status = request.form.get("status", "").strip()
-    table = "lost_items" if kind == "lost" else "found_items"
+    table = get_table_name(kind)
 
     db = get_db()
     db.execute(f"UPDATE {table} SET status=? WHERE id=?", (new_status, item_id))
@@ -362,10 +455,13 @@ def update_status(kind, item_id):
 
 @app.route("/delete/<kind>/<int:item_id>", methods=["POST"])
 def delete_item(kind, item_id):
+    if not require_admin():
+        return redirect(url_for("admin_login"))
+
     if kind not in {"lost", "found"}:
         return redirect(url_for("admin"))
 
-    table = "lost_items" if kind == "lost" else "found_items"
+    table = get_table_name(kind)
     db = get_db()
     db.execute(f"DELETE FROM {table} WHERE id=?", (item_id,))
     db.commit()
@@ -379,4 +475,5 @@ with app.app_context():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port)

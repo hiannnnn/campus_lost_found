@@ -4,18 +4,24 @@
 
 {% block content %}
 <div class="panel form-panel admin-login-panel">
-    <h2>管理员登录</h2>
+    <div class="panel-header">
+        <h2>管理员登录</h2>
+    </div>
+
     <form method="post" class="form-grid single-col">
-        <div class="form-item full">
-            <label>账号</label>
-            <input type="text" name="username">
+        <div class="form-item">
+            <label>管理员账号</label>
+            <input type="text" name="username" placeholder="请输入管理员账号" required>
         </div>
-        <div class="form-item full">
-            <label>密码</label>
-            <input type="password" name="password">
+
+        <div class="form-item">
+            <label>管理员密码</label>
+            <input type="password" name="password" placeholder="请输入管理员密码" required>
         </div>
-        <div class="form-actions full">
-            <button class="btn btn-primary" type="submit">登录</button>
+
+        <div class="form-actions">
+            <button class="btn btn-primary" type="submit">登录后台</button>
+            <a class="btn btn-secondary" href="{{ url_for('index') }}">返回首页</a>
         </div>
     </form>
 </div>

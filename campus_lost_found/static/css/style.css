@@ -808,3 +808,29 @@ textarea {
         min-height: 280px;
     }
 }
+.stat-link {
+    text-decoration: none;
+    color: inherit;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.stat-link:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 12px 28px rgba(90, 115, 150, 0.12);
+    border-color: #cfdced;
+}
+
+.stat-link:active {
+    transform: translateY(-1px);
+}
+
+.search-bar-5 {
+    grid-template-columns: 2fr 1fr 1fr 1fr auto;
+}
+
+@media (max-width: 1080px) {
+    .search-bar-5 {
+        grid-template-columns: 1fr;
+    }
+}

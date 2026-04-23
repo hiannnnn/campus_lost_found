@@ -4,64 +4,92 @@
 
 {% block content %}
 <div class="panel form-panel">
-    <h2>我的信息管理</h2>
-    <p class="help-text">输入信息类型、信息ID和管理码后，可删除自己的帖子或修改状态。</p>
+    <div class="panel-header">
+        <h2>我的信息管理</h2>
+    </div>
 
     <form method="post" class="form-grid">
         <div class="form-item">
             <label>信息类型</label>
-            <select name="kind">
-                <option value="lost">失物信息</option>
-                <option value="found">招领信息</option>
+            <select name="kind" required>
+                <option value="">请选择</option>
+                <option value="lost" {% if kind == "lost" %}selected{% endif %}>失物信息</option>
+                <option value="found" {% if kind == "found" %}selected{% endif %}>招领信息</option>
             </select>
         </div>
 
         <div class="form-item">
             <label>信息ID</label>
-            <input type="number" name="item_id">
+            <input type="number" name="item_id" placeholder="请输入信息ID" required>
         </div>
 
         <div class="form-item full">
             <label>管理码</label>
-            <input type="text" name="manage_code" placeholder="例如 A1B2C3">
+            <input type="text" name="manage_code" placeholder="请输入发布成功时保存的管理码" required>
         </div>
 
         <div class="form-actions full">
             <button class="btn btn-primary" type="submit">查询我的信息</button>
+            <a class="btn btn-secondary" href="{{ url_for('index') }}">返回首页</a>
         </div>
     </form>
-
-    {% if item %}
-    <div class="manage-result">
-        <h3>{{ item.item_name }}</h3>
-        <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
-        <p>当前状态：{{ item.status }}</p>
-
-        <div class="manage-actions-grid">
-            <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}">
-                <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
-                <input type="hidden" name="action" value="status">
-                <select name="status">
-                    {% if kind == "lost" %}
-                    <option value="未找回">未找回</option>
-                    <option value="匹配中">匹配中</option>
-                    <option value="已找回">已找回</option>
-                    {% else %}
-                    <option value="待认领">待认领</option>
-                    <option value="匹配中">匹配中</option>
-                    <option value="已认领">已认领</option>
-                    {% endif %}
-                </select>
-                <button class="btn btn-primary btn-small" type="submit">修改状态</button>
-            </form>
-
-            <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}">
-                <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
-                <input type="hidden" name="action" value="delete">
-                <button class="btn btn-danger btn-small" type="submit">删除该信息</button>
-            </form>
-        </div>
-    </div>
-    {% endif %}
 </div>
+
+{% if item %}
+<div class="panel manage-result">
+    <div class="panel-header">
+        <h2>查询结果</h2>
+    </div>
+
+    <h3>{{ item.item_name }}</h3>
+
+    <div class="detail-tags" style="margin-bottom: 16px;">
+        <span class="badge">{{ item.status }}</span>
+        <span class="badge">{{ "失物信息" if kind == "lost" else "招领信息" }}</span>
+    </div>
+
+    <div class="detail-grid">
+        <div><strong>信息ID：</strong>{{ item.id }}</div>
+        <div><strong>类别：</strong>{{ item.category }}</div>
+
+        <div><strong>颜色：</strong>{{ item.color or "未填写" }}</div>
+        <div><strong>日期：</strong>{{ item.event_date }}</div>
+
+        <div class="full"><strong>地点：</strong>{{ item.location }}</div>
+        <div class="full"><strong>联系方式：</strong>{{ item.contact }}</div>
+        <div class="full"><strong>描述：</strong>{{ item.description or "暂无详细描述" }}</div>
+    </div>
+
+    <div class="manage-actions-grid">
+        <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}" class="inline-form">
+            <input type="hidden" name="action" value="status">
+            <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
+
+            <span class="inline-label">修改状态：</span>
+
+            <select name="status">
+                {% if kind == "lost" %}
+                    <option value="未找回" {% if item.status == "未找回" %}selected{% endif %}>未找回</option>
+                    <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
+                    <option value="已找回" {% if item.status == "已找回" %}selected{% endif %}>已找回</option>
+                {% else %}
+                    <option value="待认领" {% if item.status == "待认领" %}selected{% endif %}>待认领</option>
+                    <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
+                    <option value="已认领" {% if item.status == "已认领" %}selected{% endif %}>已认领</option>
+                {% endif %}
+            </select>
+
+            <button class="btn btn-primary btn-small" type="submit">确认修改状态</button>
+        </form>
+
+        <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}" class="inline-form" onsubmit="return confirm('确定删除这条信息吗？删除后不可恢复。')">
+            <input type="hidden" name="action" value="delete">
+            <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
+            <button class="btn btn-danger btn-small" type="submit">删除这条信息</button>
+        </form>
+
+        <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind=kind, item_id=item.id) }}">查看详情页</a>
+    </div>
+</div>
+{% endif %}
 {% endblock %}

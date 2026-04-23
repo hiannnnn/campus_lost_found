@@ -147,6 +147,18 @@ def init_db():
         )
     """)
 
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_kind TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            nickname TEXT NOT NULL,
+            contact TEXT,
+            message TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
     db.commit()
 
     add_column_if_missing("lost_items", "image_filename", "TEXT")
@@ -166,9 +178,9 @@ def seed_demo_data():
 
     if lost_count == 0:
         demo_lost = [
-            ("校园卡", "证件卡类", "蓝色", "2026-04-22", "图书馆三楼", "蓝色挂绳，透明卡套", "张 18800000001", "未找回", now_str(), None, "A1B2C3"),
-            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯套", "陈 18800000005", "未找回", now_str(), None, "D4E5F6"),
-            ("高数教材", "书本文具", "蓝白色", "2026-04-17", "博文201", "封面有姓名缩写", "赵 18800000004", "未找回", now_str(), None, "G7H8J9"),
+            ("校园卡", "证件卡类", "白色", "2026-04-22", "图书馆三楼", "白色方形塑料卡片", "王 1778070798643", "未找回", now_str(), None, "A1B2C3"),
+            ("保温杯", "日用品", "银色", "2026-04-21", "教学楼B座大厅", "银色杯身，黑色杯套", "陈同学 18800000005", "未找回", now_str(), None, "D4E5F6"),
+            ("高数教材", "书本文具", "蓝白色", "2026-04-17", "博文楼A座201", "封面有姓名缩写", "赵同学 18800000004", "未找回", now_str(), None, "G7H8J9"),
         ]
         db.executemany("""
             INSERT INTO lost_items (
@@ -178,9 +190,9 @@ def seed_demo_data():
 
     if found_count == 0:
         demo_found = [
-            ("保温杯", "日用品", "银色", "2026-04-21", "逸夫443", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None, "K1L2M3"),
+            ("保温杯", "日用品", "银色", "2026-04-21", "教学楼B座服务台", "银色杯身，黑色杯盖", "服务台 18810000004", "待认领", now_str(), None, "K1L2M3"),
             ("白色耳机盒", "电子产品", "白色", "2026-04-18", "操场主席台附近", "疑似无线耳机盒", "失物站 18810000003", "待认领", now_str(), None, "N4P5Q6"),
-            ("校园卡", "证件卡类", "蓝色", "2026-04-20", "图书馆三楼自习区", "挂有蓝色挂绳", "管理员 18810000001", "待认领", now_str(), None, "R7S8T9"),
+            ("校园卡", "证件卡类", "白色", "2026-04-20", "图书馆三楼自习区", "挂有蓝色挂绳", "管理员 18810000001", "待认领", now_str(), None, "R7S8T9"),
         ]
         db.executemany("""
             INSERT INTO found_items (
@@ -297,6 +309,7 @@ def list_items(kind):
     keyword = request.args.get("keyword", "").strip()
     category = request.args.get("category", "").strip()
     location = request.args.get("location", "").strip()
+    status = request.args.get("status", "").strip()
 
     table = get_table_name(kind)
     sql = f"SELECT * FROM {table} WHERE 1=1"
@@ -313,6 +326,10 @@ def list_items(kind):
     if location:
         sql += " AND location LIKE ?"
         params.append(f"%{location}%")
+
+    if status:
+        sql += " AND status = ?"
+        params.append(status)
 
     sql += " ORDER BY id DESC"
 
@@ -331,6 +348,7 @@ def list_items(kind):
         keyword=keyword,
         category=category,
         location=location,
+        status=status,
         all_categories=all_categories
     )
 
@@ -348,8 +366,51 @@ def detail(kind, item_id):
         flash("未找到对应记录。", "error")
         return redirect(url_for("index"))
 
+    comments = db.execute(
+        "SELECT * FROM comments WHERE item_kind = ? AND item_id = ? ORDER BY id DESC",
+        (kind, item_id)
+    ).fetchall()
+
     show_code = request.args.get("show_code") == "1"
-    return render_template("detail.html", kind=kind, item=item, show_code=show_code)
+    return render_template(
+        "detail.html",
+        kind=kind,
+        item=item,
+        show_code=show_code,
+        comments=comments
+    )
+
+
+@app.route("/comment/<kind>/<int:item_id>", methods=["POST"])
+def add_comment(kind, item_id):
+    if kind not in {"lost", "found"}:
+        return redirect(url_for("index"))
+
+    nickname = request.form.get("nickname", "").strip()
+    contact = request.form.get("contact", "").strip()
+    message = request.form.get("message", "").strip()
+
+    if not nickname or not message:
+        flash("留言失败：昵称和留言内容不能为空。", "error")
+        return redirect(url_for("detail", kind=kind, item_id=item_id))
+
+    db = get_db()
+    table = get_table_name(kind)
+    item = db.execute(f"SELECT id FROM {table} WHERE id = ?", (item_id,)).fetchone()
+
+    if not item:
+        flash("留言失败：对应物品不存在。", "error")
+        return redirect(url_for("index"))
+
+    db.execute("""
+        INSERT INTO comments (item_kind, item_id, nickname, contact, message, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (kind, item_id, nickname, contact, message, now_str()))
+    db.commit()
+
+    flash("留言成功，感谢你提供线索。", "success")
+    return redirect(url_for("detail", kind=kind, item_id=item_id))
+
 
 @app.route("/match")
 def match_page():
@@ -388,10 +449,7 @@ def match_page():
 
         candidates.sort(key=lambda x: x["score"], reverse=True)
         if candidates:
-            results.append({
-                "lost": lost,
-                "candidates": candidates[:3]
-            })
+            results.append({"lost": lost, "candidates": candidates[:3]})
 
     all_categories = [
         "证件卡类", "电子产品", "书本文具", "日用品",
@@ -505,7 +563,14 @@ def admin():
     db = get_db()
     lost_items = db.execute("SELECT * FROM lost_items ORDER BY id DESC").fetchall()
     found_items = db.execute("SELECT * FROM found_items ORDER BY id DESC").fetchall()
-    return render_template("admin.html", lost_items=lost_items, found_items=found_items)
+    comments = db.execute("SELECT * FROM comments ORDER BY id DESC").fetchall()
+
+    return render_template(
+        "admin.html",
+        lost_items=lost_items,
+        found_items=found_items,
+        comments=comments
+    )
 
 
 @app.route("/status/<kind>/<int:item_id>", methods=["POST"])
@@ -541,6 +606,19 @@ def delete_item(kind, item_id):
     db.commit()
 
     flash("记录已删除。", "success")
+    return redirect(url_for("admin"))
+
+
+@app.route("/admin/comment/delete/<int:comment_id>", methods=["POST"])
+def delete_comment(comment_id):
+    if not require_admin():
+        return redirect(url_for("admin_login"))
+
+    db = get_db()
+    db.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+    db.commit()
+
+    flash("留言已删除。", "success")
     return redirect(url_for("admin"))
 
 

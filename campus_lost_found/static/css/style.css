@@ -834,3 +834,52 @@ textarea {
         grid-template-columns: 1fr;
     }
 }
+.comment-panel {
+    margin-top: 24px;
+}
+
+.comment-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin-top: 24px;
+}
+
+.comment-card {
+    background: #f8fbff;
+    border: 1px solid #e3eaf3;
+    border-radius: 18px;
+    padding: 18px;
+}
+
+.comment-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+}
+
+.comment-author {
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--text-dark);
+}
+
+.comment-time {
+    font-size: 13px;
+    color: var(--text-light);
+}
+
+.comment-contact {
+    font-size: 14px;
+    color: #607287;
+    margin-bottom: 8px;
+}
+
+.comment-message {
+    color: var(--text);
+    line-height: 1.8;
+    white-space: pre-wrap;
+}

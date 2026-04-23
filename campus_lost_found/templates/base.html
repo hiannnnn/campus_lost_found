@@ -2,141 +2,46 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <title>{% block title %}校园失物招领系统{% endblock %}</title>
-
-    <style>
-        body {
-            margin: 0;
-            font-family: "Microsoft YaHei", Arial, sans-serif;
-            background-color: #f5f7fa;
-        }
-
-        /* ===== 顶部导航 ===== */
-        .header {
-            background: linear-gradient(135deg, #6c8dd5, #5a78c7);
-            padding: 15px 40px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            color: white;
-        }
-
-        .logo-area {
-            display: flex;
-            align-items: center;
-        }
-
-        .logo-area img {
-            width: 50px;
-            height: 50px;
-            margin-right: 15px;
-            border-radius: 50%;
-            background: white;
-        }
-
-        .title {
-            font-size: 22px;
-            font-weight: bold;
-        }
-
-        .subtitle {
-            font-size: 12px;
-            opacity: 0.8;
-        }
-
-        /* ===== 导航菜单 ===== */
-        .nav {
-            display: flex;
-            gap: 15px;
-        }
-
-        .nav a {
-            text-decoration: none;
-            color: white;
-            padding: 6px 14px;
-            border-radius: 16px;
-            background: rgba(255,255,255,0.2);
-            font-size: 14px;
-            transition: 0.2s;
-        }
-
-        .nav a:hover {
-            background: rgba(255,255,255,0.35);
-        }
-
-        /* ===== 主体 ===== */
-        .container {
-            width: 90%;
-            margin: 30px auto;
-        }
-
-        /* ===== 卡片 ===== */
-        .card {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            box-shadow: 0 2px 6px rgba(0,0,0,0.05);
-        }
-
-        /* ===== 按钮 ===== */
-        .btn {
-            padding: 6px 14px;
-            border-radius: 6px;
-            border: none;
-            cursor: pointer;
-        }
-
-        .btn-blue {
-            background: #6c8dd5;
-            color: white;
-        }
-
-        .btn-red {
-            background: #e57373;
-            color: white;
-        }
-
-        .btn-gray {
-            background: #e0e0e0;
-        }
-
-        .btn:hover {
-            opacity: 0.85;
-        }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}山东建筑大学校园失物招领系统{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-
 <body>
+    <header class="topbar">
+        <div class="container topbar-inner">
+            <div class="brand">
+                <img class="brand-logo-img" src="{{ url_for('static', filename='images/logo.png') }}" alt="校徽">
+                <div>
+                    <div class="brand-title">山东建筑大学校园失物招领系统</div>
+                    <div class="brand-subtitle">Shandong Jianzhu University Lost &amp; Found</div>
+                </div>
+            </div>
 
-<!-- ===== 顶部 ===== -->
-<div class="header">
-    <div class="logo-area">
-        <!-- 校徽 -->
-        <img src="{{ url_for('static', filename='img/logo.png') }}" alt="校徽">
-        <div>
-            <div class="title">山东建筑大学校园失物招领系统</div>
-            <div class="subtitle">Shandong Jianzhu University Lost & Found</div>
+            <nav class="nav">
+                <a href="{{ url_for('index') }}">首页</a>
+                <a href="{{ url_for('publish', kind='lost') }}">发布失物</a>
+                <a href="{{ url_for('publish', kind='found') }}">发布招领</a>
+                <a href="{{ url_for('list_items', kind='lost') }}">失物大厅</a>
+                <a href="{{ url_for('list_items', kind='found') }}">招领大厅</a>
+                <a href="{{ url_for('match_page') }}">智能匹配</a>
+                <a href="{{ url_for('manage_lookup') }}">我的信息管理</a>
+                <a href="{{ url_for('admin') }}">后台管理</a>
+            </nav>
         </div>
-    </div>
+    </header>
 
-    <!-- 导航 -->
-    <div class="nav">
-        <a href="{{ url_for('index') }}">首页</a>
-        <a href="{{ url_for('publish', kind='lost') }}">发布失物</a>
-        <a href="{{ url_for('publish', kind='found') }}">发布招领</a>
-        <a href="{{ url_for('list_items', kind='lost') }}">失物大厅</a>
-        <a href="{{ url_for('list_items', kind='found') }}">招领大厅</a>
-        <a href="{{ url_for('match_page') }}">智能匹配</a>
-        <a href="{{ url_for('manage_lookup') }}">我的信息管理</a>
-        <a href="{{ url_for('admin') }}">后台管理</a>
-    </div>
-</div>
+    <main class="container page">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+                <div class="flash-group">
+                    {% for category, message in messages %}
+                        <div class="flash flash-{{ category }}">{{ message }}</div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endwith %}
 
-<!-- ===== 内容区域 ===== -->
-<div class="container">
-    {% block content %}
-    {% endblock %}
-</div>
-
+        {% block content %}{% endblock %}
+    </main>
 </body>
 </html>

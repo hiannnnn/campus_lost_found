@@ -57,4 +57,52 @@
         </div>
     </div>
 </div>
+
+<div class="panel comment-panel">
+    <div class="panel-header">
+        <h2>线索留言区</h2>
+    </div>
+
+    <form method="post" action="{{ url_for('add_comment', kind=kind, item_id=item.id) }}" class="form-grid">
+        <div class="form-item">
+            <label>昵称</label>
+            <input type="text" name="nickname" placeholder="例如：热心同学" required>
+        </div>
+
+        <div class="form-item">
+            <label>联系方式（可选）</label>
+            <input type="text" name="contact" placeholder="例如：微信 / 手机号">
+        </div>
+
+        <div class="form-item full">
+            <label>留言内容</label>
+            <textarea name="message" rows="4" placeholder="例如：我今天下午在博文楼门口见过类似物品，可以联系我。" required></textarea>
+        </div>
+
+        <div class="form-actions full">
+            <button class="btn btn-primary" type="submit">提交留言</button>
+        </div>
+    </form>
+
+    <div class="comment-list">
+        {% if comments %}
+            {% for comment in comments %}
+            <div class="comment-card">
+                <div class="comment-top">
+                    <div class="comment-author">{{ comment.nickname }}</div>
+                    <div class="comment-time">{{ comment.created_at }}</div>
+                </div>
+
+                {% if comment.contact %}
+                <div class="comment-contact">联系方式：{{ comment.contact }}</div>
+                {% endif %}
+
+                <div class="comment-message">{{ comment.message }}</div>
+            </div>
+            {% endfor %}
+        {% else %}
+            <div class="empty-box">暂无留言，欢迎留下线索。</div>
+        {% endif %}
+    </div>
+</div>
 {% endblock %}

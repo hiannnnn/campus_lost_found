@@ -8,6 +8,25 @@
         <h2>智能匹配结果</h2>
     </div>
 
+    <form method="get" class="search-bar">
+        <input type="text" name="keyword" value="{{ keyword }}" placeholder="关键词：物品名称 / 描述 / 地点">
+
+        <select name="category">
+            <option value="">全部类别</option>
+            {% for c in all_categories %}
+            <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
+
+        <select name="min_score">
+            <option value="35" {% if min_score == 35 %}selected{% endif %}>最低分数 35</option>
+            <option value="50" {% if min_score == 50 %}selected{% endif %}>最低分数 50</option>
+            <option value="70" {% if min_score == 70 %}selected{% endif %}>最低分数 70</option>
+        </select>
+
+        <button class="btn btn-primary" type="submit">筛选匹配</button>
+    </form>
+
     {% if results %}
         {% for row in results %}
         <div class="match-block">
@@ -36,7 +55,7 @@
         </div>
         {% endfor %}
     {% else %}
-        <div class="empty-box">当前暂无达到推荐阈值的匹配结果。</div>
+        <div class="empty-box">暂无符合条件的匹配结果。</div>
     {% endif %}
 </div>
 {% endblock %}

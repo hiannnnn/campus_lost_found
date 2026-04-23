@@ -351,7 +351,6 @@ def detail(kind, item_id):
     show_code = request.args.get("show_code") == "1"
     return render_template("detail.html", kind=kind, item=item, show_code=show_code)
 
-
 @app.route("/match")
 def match_page():
     keyword = request.args.get("keyword", "").strip()

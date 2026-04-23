@@ -12,8 +12,16 @@
 
     <form method="get" class="search-bar">
         <input type="text" name="keyword" value="{{ keyword }}" placeholder="关键词：物品名称 / 描述">
-        <input type="text" name="category" value="{{ category }}" placeholder="类别">
+
+        <select name="category">
+            <option value="">全部类别</option>
+            {% for c in all_categories %}
+            <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
+
         <input type="text" name="location" value="{{ location }}" placeholder="地点">
+
         <button class="btn btn-primary" type="submit">查询</button>
     </form>
 

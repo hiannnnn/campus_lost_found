@@ -29,7 +29,6 @@ def normalize_date(value):
     if not value:
         return ""
 
-    # 处理 4.22、4.21 这种日期
     if value.replace(".", "", 1).isdigit() and "." in value:
         parts = value.split(".")
         if len(parts) == 2:
@@ -61,6 +60,13 @@ def import_excel():
 
     db = sqlite3.connect(DB_PATH)
     ensure_table_columns(db)
+
+    # 清空原有数据，避免重复导入
+    db.execute("DELETE FROM lost_items")
+    db.execute("DELETE FROM found_items")
+    db.execute("DELETE FROM comments")
+    db.execute("DELETE FROM sqlite_sequence WHERE name IN ('lost_items', 'found_items', 'comments')")
+    db.commit()
 
     wb = load_workbook(EXCEL_PATH)
     ws = wb.active

@@ -3,7 +3,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
-from openpyx import load_workbook
+from openpyxl import load_workbook
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "lost_found.db"

@@ -1,85 +1,57 @@
 {% extends "base.html" %}
 
-{% block title %}首页 - 山东建筑大学校园失物招领系统{% endblock %}
+{% block title %}首页{% endblock %}
 
 {% block content %}
-<div class="hero">
-    <div class="hero-text">
-        <h1>面向校园真实场景的失物招领智能管理系统</h1>
-        <p>
-            解决校园失物信息分散、查找困难、匹配效率低的问题，
-            提供失物发布、招领管理、条件检索、智能匹配和后台管理等功能。
-        </p>
 
-        <div class="hero-actions">
-            <a class="btn btn-primary" href="{{ url_for('publish', kind='lost') }}">立即发布失物</a>
-            <a class="btn btn-secondary" href="{{ url_for('match_page') }}">查看匹配结果</a>
-            <a class="btn btn-secondary" href="{{ url_for('manage_lookup') }}">我的信息管理</a>
+<!-- 首屏大图 -->
+<section class="hero">
+
+    <div class="hero-overlay"></div>
+
+    <div class="hero-content">
+        <h1>山东建筑大学<br>校园失物招领平台</h1>
+        <p>拾物传递温暖 · 失物找到归属</p>
+
+        <div class="hero-buttons">
+            <a href="/publish" class="btn-primary">发布失物</a>
+            <a href="/match" class="btn-secondary">智能匹配</a>
+        </div>
+
+        <div class="hero-features">
+            <div>便捷发布</div>
+            <div>智能匹配</div>
+            <div>高效管理</div>
+            <div>爱心互助</div>
         </div>
     </div>
 
-    <div class="hero-panel">
-        <a class="stat-card stat-link" href="{{ url_for('list_items', kind='lost') }}">
-            <div class="stat-num">{{ lost_total }}</div>
-            <div class="stat-label">失物总数</div>
-        </a>
+</section>
 
-        <a class="stat-card stat-link" href="{{ url_for('list_items', kind='found') }}">
-            <div class="stat-num">{{ found_total }}</div>
-            <div class="stat-label">招领总数</div>
-        </a>
 
-        <a class="stat-card stat-link" href="{{ url_for('list_items', kind='lost', status='未找回') }}">
-            <div class="stat-num">{{ unresolved_lost }}</div>
-            <div class="stat-label">待找回</div>
-        </a>
+<!-- 数据统计 -->
+<section class="stats">
 
-        <a class="stat-card stat-link" href="{{ url_for('list_items', kind='found', status='待认领') }}">
-            <div class="stat-num">{{ unclaimed_found }}</div>
-            <div class="stat-label">待认领</div>
-        </a>
-    </div>
-</div>
-
-<div class="grid-two">
-    <div class="panel">
-        <div class="panel-header">
-            <h2>最新失物信息</h2>
-            <a href="{{ url_for('list_items', kind='lost') }}">查看全部</a>
-        </div>
-
-        <div class="list-simple">
-            {% for item in recent_lost %}
-            <a class="simple-item" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">
-                <div class="simple-title">{{ item.item_name }}</div>
-                <div class="simple-meta">
-                    {{ item.category }}｜{{ item.location }}｜{{ item.event_date }}
-                </div>
-            </a>
-            {% else %}
-            <div class="empty-box">暂无失物信息</div>
-            {% endfor %}
-        </div>
+    <div class="stats-card">
+        <h2>{{ lost_count }}</h2>
+        <p>失物总数</p>
     </div>
 
-    <div class="panel">
-        <div class="panel-header">
-            <h2>最新招领信息</h2>
-            <a href="{{ url_for('list_items', kind='found') }}">查看全部</a>
-        </div>
-
-        <div class="list-simple">
-            {% for item in recent_found %}
-            <a class="simple-item" href="{{ url_for('detail', kind='found', item_id=item.id) }}">
-                <div class="simple-title">{{ item.item_name }}</div>
-                <div class="simple-meta">
-                    {{ item.category }}｜{{ item.location }}｜{{ item.event_date }}
-                </div>
-            </a>
-            {% else %}
-            <div class="empty-box">暂无招领信息</div>
-            {% endfor %}
-        </div>
+    <div class="stats-card">
+        <h2>{{ found_count }}</h2>
+        <p>招领总数</p>
     </div>
-</div>
+
+    <div class="stats-card">
+        <h2>{{ pending_count }}</h2>
+        <p>待找回</p>
+    </div>
+
+    <div class="stats-card">
+        <h2>{{ claimed_count }}</h2>
+        <p>已认领</p>
+    </div>
+
+</section>
+
 {% endblock %}

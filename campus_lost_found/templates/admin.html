@@ -21,6 +21,7 @@
             <h3>{{ item.item_name }}</h3>
             <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
             <p>当前状态：{{ item.status }}</p>
+            <p>管理码：<strong>{{ item.manage_code }}</strong></p>
 
             <div class="admin-actions">
                 <form method="post" action="{{ url_for('update_status', kind='lost', item_id=item.id) }}" class="admin-inline">
@@ -55,6 +56,7 @@
             <h3>{{ item.item_name }}</h3>
             <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
             <p>当前状态：{{ item.status }}</p>
+            <p>管理码：<strong>{{ item.manage_code }}</strong></p>
 
             <div class="admin-actions">
                 <form method="post" action="{{ url_for('update_status', kind='found', item_id=item.id) }}" class="admin-inline">

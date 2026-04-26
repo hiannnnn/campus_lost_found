@@ -3,3 +3,4 @@ gunicorn
 Werkzeug
 openpyxl
 requests
+pillow

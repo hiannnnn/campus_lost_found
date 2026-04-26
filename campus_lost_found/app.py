@@ -7,13 +7,13 @@ from time import time
 
 import requests
 from flask import Flask, render_template, request, redirect, url_for, flash, session
-from PIL import Image
+from PIL import Image, ImageOps
 from werkzeug.utils import secure_filename
 
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-SUPABASE_BUCKET = "uploads"
+SUPABASE_BUCKET = os.environ.get("SUPABASE_BUCKET", "uploads")
 
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "123456")
@@ -46,12 +46,25 @@ def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-def is_duplicate_submit(ip):
-    now = time()
-    if ip in last_submit_time and now - last_submit_time[ip] < 5:
+def get_client_ip():
+    forwarded_for = request.headers.get("X-Forwarded-For", "")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.remote_addr or "unknown"
+
+
+def is_duplicate_submit(ip, interval=5):
+    current = time()
+
+    if ip in last_submit_time and current - last_submit_time[ip] < interval:
         return True
-    last_submit_time[ip] = now
+
+    last_submit_time[ip] = current
     return False
+
+
+def check_supabase_config():
+    return bool(SUPABASE_URL and SUPABASE_KEY)
 
 
 def get_headers(content_type="application/json"):
@@ -60,10 +73,6 @@ def get_headers(content_type="application/json"):
         "Authorization": f"Bearer {SUPABASE_KEY}",
         "Content-Type": content_type
     }
-
-
-def check_supabase_config():
-    return bool(SUPABASE_URL and SUPABASE_KEY)
 
 
 def handle_response(response):
@@ -82,6 +91,7 @@ def handle_response(response):
 
 def sb_select(table, params=None):
     if not check_supabase_config():
+        print("Supabase config missing.")
         return []
 
     url = f"{SUPABASE_URL}/rest/v1/{table}"
@@ -103,6 +113,7 @@ def sb_select(table, params=None):
 
 def sb_insert(table, data):
     if not check_supabase_config():
+        print("Supabase config missing.")
         return None
 
     url = f"{SUPABASE_URL}/rest/v1/{table}"
@@ -126,6 +137,7 @@ def sb_insert(table, data):
 
 def sb_update(table, item_id, data):
     if not check_supabase_config():
+        print("Supabase config missing.")
         return False
 
     url = f"{SUPABASE_URL}/rest/v1/{table}"
@@ -139,11 +151,16 @@ def sb_update(table, item_id, data):
         timeout=15
     )
 
-    return response.status_code < 400
+    if response.status_code >= 400:
+        print("Supabase update error:", response.status_code, response.text)
+        return False
+
+    return True
 
 
 def sb_delete(table, item_id):
     if not check_supabase_config():
+        print("Supabase config missing.")
         return False
 
     url = f"{SUPABASE_URL}/rest/v1/{table}"
@@ -156,7 +173,11 @@ def sb_delete(table, item_id):
         timeout=15
     )
 
-    return response.status_code < 400
+    if response.status_code >= 400:
+        print("Supabase delete error:", response.status_code, response.text)
+        return False
+
+    return True
 
 
 def get_item_by_id(table, item_id):
@@ -164,6 +185,7 @@ def get_item_by_id(table, item_id):
         "id": f"eq.{item_id}",
         "limit": "1"
     })
+
     return rows[0] if rows else None
 
 
@@ -175,8 +197,22 @@ def get_comments(kind, item_id):
     })
 
 
-def compress_image(file_storage, max_size=(600, 600), quality=78):
+def record_exists_recent(table, item_name, category, event_date, location, contact):
+    rows = sb_select(table, {
+        "item_name": f"eq.{item_name}",
+        "category": f"eq.{category}",
+        "event_date": f"eq.{event_date}",
+        "location": f"eq.{location}",
+        "contact": f"eq.{contact}",
+        "limit": "1"
+    })
+
+    return len(rows) > 0
+
+
+def compress_image(file_storage, max_size=(900, 900), quality=78):
     image = Image.open(file_storage)
+    image = ImageOps.exif_transpose(image)
 
     if image.mode in ("RGBA", "P"):
         image = image.convert("RGB")
@@ -198,7 +234,7 @@ def upload_image_to_supabase(file_storage):
         return ""
 
     filename = secure_filename(file_storage.filename)
-    name_without_ext = filename.rsplit(".", 1)[0]
+    name_without_ext = filename.rsplit(".", 1)[0] or "image"
     unique_name = f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{name_without_ext}.jpg"
     storage_path = f"items/{unique_name}"
 
@@ -290,7 +326,7 @@ def publish(kind):
         return redirect(url_for("index"))
 
     if request.method == "POST":
-        ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+        ip = get_client_ip()
 
         if is_duplicate_submit(ip):
             flash("请勿重复提交，请稍后再试。", "warning")
@@ -309,9 +345,14 @@ def publish(kind):
             flash("请至少填写：物品名称、类别、日期、地点、联系方式。", "error")
             return render_template("publish.html", kind=kind)
 
+        table = get_table_name(kind)
+
+        if record_exists_recent(table, item_name, category, event_date, location, contact):
+            flash("该信息已发布，请勿重复提交。", "warning")
+            return redirect(url_for("list_items", kind=kind))
+
         image_url = upload_image_to_supabase(image_file)
         manage_code = generate_manage_code()
-        table = get_table_name(kind)
 
         data = {
             "item_name": item_name,
@@ -330,7 +371,7 @@ def publish(kind):
         created_item = sb_insert(table, data)
 
         if not created_item:
-            flash("发布失败，请检查 Supabase 配置后重试。", "error")
+            flash("发布失败，请检查系统配置后重试。", "error")
             return render_template("publish.html", kind=kind)
 
         item_id = created_item.get("id")

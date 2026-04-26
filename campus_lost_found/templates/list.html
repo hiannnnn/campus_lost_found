@@ -44,10 +44,9 @@
     {% for item in items %}
     <a class="item-card link-card" href="{{ url_for('detail', kind=kind, item_id=item.id) }}">
         
-        <!-- ⭐ 新增图片区域（Supabase） -->
         <div class="item-image-box">
             {% if item.image_url %}
-                <img src="{{ item.image_url }}" alt="物品图片">
+                <img src="{{ item.image_url }}" alt="物品图片" loading="lazy" decoding="async">
             {% else %}
                 <div class="no-image small">暂无图片</div>
             {% endif %}

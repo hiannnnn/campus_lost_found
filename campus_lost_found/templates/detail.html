@@ -8,10 +8,9 @@
     <div class="detail-layout">
 
 ```
-    <!-- 图片区域（已改为 Supabase image_url） -->
     <div class="detail-image-box">
         {% if item.image_url %}
-            <img class="detail-image" src="{{ item.image_url }}" alt="物品图片">
+            <img class="detail-image" src="{{ item.image_url }}" alt="物品图片" loading="lazy" decoding="async">
         {% else %}
             <div class="no-image">暂无图片</div>
         {% endif %}
@@ -37,7 +36,6 @@
             <div class="full"><strong>描述：</strong>{{ item.description or "暂无详细描述" }}</div>
         </div>
 
-        <!-- 管理信息 -->
         <div class="detail-manage-box">
             <h3>发布者管理信息</h3>
             <p><strong>信息ID：</strong>{{ item.id }}</p>
@@ -65,7 +63,6 @@
 
 </div>
 
-<!-- 留言区 -->
 
 <div class="panel comment-panel">
     <div class="panel-header">

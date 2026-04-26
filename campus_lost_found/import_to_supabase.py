@@ -1,4 +1,5 @@
 import os
+from dotenv import load_dotenv
 import re
 import secrets
 from datetime import datetime
@@ -9,10 +10,11 @@ import requests
 from openpyxl import load_workbook
 from PIL import Image
 
+load_dotenv()
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL")
 SUPABASE_KEY = os.environ.get("SUPABASE_KEY")
-SUPABASE_BACKET = "uploads"
+SUPABASE_BUCKET = "uploads"
 
 BASE_DIR = Path(__file__).resolve().parent
 EXCEL_PATH = BASE_DIR / "items.xlsx"

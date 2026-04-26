@@ -2,9 +2,11 @@ import os
 import secrets
 from datetime import datetime
 from difflib import SequenceMatcher
+from io import BytesIO
 
 import requests
 from flask import Flask, render_template, request, redirect, url_for, flash, session
+from PIL import Image
 from werkzeug.utils import secure_filename
 
 
@@ -163,6 +165,25 @@ def get_comments(kind, item_id):
     })
 
 
+def compress_image(file_storage, max_width=1280, quality=75):
+    image = Image.open(file_storage)
+
+    if image.mode in ("RGBA", "P"):
+        image = image.convert("RGB")
+
+    width, height = image.size
+
+    if width > max_width:
+        new_height = int(height * (max_width / width))
+        image = image.resize((max_width, new_height), Image.LANCZOS)
+
+    output = BytesIO()
+    image.save(output, format="JPEG", quality=quality, optimize=True)
+    output.seek(0)
+
+    return output
+
+
 def upload_image_to_supabase(file_storage):
     if not file_storage or file_storage.filename == "":
         return ""
@@ -171,22 +192,29 @@ def upload_image_to_supabase(file_storage):
         return ""
 
     filename = secure_filename(file_storage.filename)
-    unique_name = f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{filename}"
+    name_without_ext = filename.rsplit(".", 1)[0]
+    unique_name = f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_{name_without_ext}.jpg"
     storage_path = f"items/{unique_name}"
+
+    try:
+        compressed_file = compress_image(file_storage)
+    except Exception as e:
+        print("Image compress error:", e)
+        return ""
 
     upload_url = f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{storage_path}"
 
     headers = {
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
-        "Content-Type": file_storage.mimetype or "application/octet-stream",
+        "Content-Type": "image/jpeg",
         "x-upsert": "false"
     }
 
     response = requests.post(
         upload_url,
         headers=headers,
-        data=file_storage.read(),
+        data=compressed_file.read(),
         timeout=30
     )
 

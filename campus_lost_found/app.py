@@ -3,6 +3,7 @@ import secrets
 from datetime import datetime
 from difflib import SequenceMatcher
 from io import BytesIO
+from time import time
 
 import requests
 from flask import Flask, render_template, request, redirect, url_for, flash, session
@@ -21,6 +22,8 @@ ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "campus-lost-found-secret-key")
+
+last_submit_time = {}
 
 
 def now_str():
@@ -41,6 +44,14 @@ def get_table_name(kind):
 
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def is_duplicate_submit(ip):
+    now = time()
+    if ip in last_submit_time and now - last_submit_time[ip] < 5:
+        return True
+    last_submit_time[ip] = now
+    return False
 
 
 def get_headers(content_type="application/json"):
@@ -153,7 +164,6 @@ def get_item_by_id(table, item_id):
         "id": f"eq.{item_id}",
         "limit": "1"
     })
-
     return rows[0] if rows else None
 
 
@@ -165,17 +175,13 @@ def get_comments(kind, item_id):
     })
 
 
-def compress_image(file_storage, max_width=1280, quality=75):
+def compress_image(file_storage, max_size=(600, 600), quality=78):
     image = Image.open(file_storage)
 
     if image.mode in ("RGBA", "P"):
         image = image.convert("RGB")
 
-    width, height = image.size
-
-    if width > max_width:
-        new_height = int(height * (max_width / width))
-        image = image.resize((max_width, new_height), Image.LANCZOS)
+    image.thumbnail(max_size)
 
     output = BytesIO()
     image.save(output, format="JPEG", quality=quality, optimize=True)
@@ -267,25 +273,12 @@ def index():
     lost_items = sb_select("lost_items", {"order": "id.desc"})
     found_items = sb_select("found_items", {"order": "id.desc"})
 
-    lost_total = len(lost_items)
-    found_total = len(found_items)
-
-    unresolved_lost = len([
-        item for item in lost_items
-        if item.get("status") == "未找回"
-    ])
-
-    unclaimed_found = len([
-        item for item in found_items
-        if item.get("status") == "待认领"
-    ])
-
     return render_template(
         "index.html",
-        lost_total=lost_total,
-        found_total=found_total,
-        unresolved_lost=unresolved_lost,
-        unclaimed_found=unclaimed_found,
+        lost_total=len(lost_items),
+        found_total=len(found_items),
+        unresolved_lost=len([item for item in lost_items if item.get("status") == "未找回"]),
+        unclaimed_found=len([item for item in found_items if item.get("status") == "待认领"]),
         recent_lost=lost_items[:5],
         recent_found=found_items[:5]
     )
@@ -297,6 +290,12 @@ def publish(kind):
         return redirect(url_for("index"))
 
     if request.method == "POST":
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+
+        if is_duplicate_submit(ip):
+            flash("请勿重复提交，请稍后再试。", "warning")
+            return redirect(url_for("publish", kind=kind))
+
         item_name = request.form.get("item_name", "").strip()
         category = request.form.get("category", "").strip()
         color = request.form.get("color", "").strip()
@@ -470,15 +469,8 @@ def match_page():
     lost_items = sb_select("lost_items", {"order": "id.desc"})
     found_items = sb_select("found_items", {"order": "id.desc"})
 
-    lost_items = [
-        item for item in lost_items
-        if item.get("status") != "已找回"
-    ]
-
-    found_items = [
-        item for item in found_items
-        if item.get("status") != "已认领"
-    ]
+    lost_items = [item for item in lost_items if item.get("status") != "已找回"]
+    found_items = [item for item in found_items if item.get("status") != "已认领"]
 
     results = []
 

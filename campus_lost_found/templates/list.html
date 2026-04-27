@@ -5,76 +5,72 @@
 {% endblock %}
 
 {% block content %}
-
 <div class="panel">
     <div class="panel-header">
         <h2>{{ "失物信息大厅" if kind == "lost" else "招领信息大厅" }}</h2>
     </div>
 
-```
-<form method="get" class="search-bar search-bar-5">
-    <input type="text" name="keyword" value="{{ keyword }}" placeholder="关键词：物品名称 / 描述">
+    <form method="get" class="search-bar search-bar-5">
+        <input type="text" name="keyword" value="{{ keyword }}" placeholder="关键词：物品名称 / 描述">
 
-    <select name="category">
-        <option value="">全部类别</option>
-        {% for c in all_categories %}
-        <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
-        {% endfor %}
-    </select>
+        <select name="category">
+            <option value="">全部类别</option>
+            {% for c in all_categories %}
+            <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+        </select>
 
-    <input type="text" name="location" value="{{ location }}" placeholder="地点">
+        <input type="text" name="location" value="{{ location }}" placeholder="地点">
 
-    <select name="status">
-        <option value="">全部状态</option>
-        {% if kind == "lost" %}
-            <option value="未找回" {% if status == "未找回" %}selected{% endif %}>未找回</option>
-            <option value="匹配中" {% if status == "匹配中" %}selected{% endif %}>匹配中</option>
-            <option value="已找回" {% if status == "已找回" %}selected{% endif %}>已找回</option>
-        {% else %}
-            <option value="待认领" {% if status == "待认领" %}selected{% endif %}>待认领</option>
-            <option value="匹配中" {% if status == "匹配中" %}selected{% endif %}>匹配中</option>
-            <option value="已认领" {% if status == "已认领" %}selected{% endif %}>已认领</option>
-        {% endif %}
-    </select>
-
-    <button class="btn btn-primary" type="submit">查询</button>
-</form>
-
-<div class="card-list">
-    {% for item in items %}
-    <a class="item-card link-card" href="{{ url_for('detail', kind=kind, item_id=item.id) }}">
-        
-        <div class="item-image-box">
-            {% if item.image_url %}
-                <img src="{{ item.image_url }}" alt="物品图片" loading="lazy" decoding="async">
+        <select name="status">
+            <option value="">全部状态</option>
+            {% if kind == "lost" %}
+                <option value="未找回" {% if status == "未找回" %}selected{% endif %}>未找回</option>
+                <option value="匹配中" {% if status == "匹配中" %}selected{% endif %}>匹配中</option>
+                <option value="已找回" {% if status == "已找回" %}selected{% endif %}>已找回</option>
             {% else %}
-                <div class="no-image small">暂无图片</div>
+                <option value="待认领" {% if status == "待认领" %}selected{% endif %}>待认领</option>
+                <option value="匹配中" {% if status == "匹配中" %}selected{% endif %}>匹配中</option>
+                <option value="已认领" {% if status == "已认领" %}selected{% endif %}>已认领</option>
             {% endif %}
-        </div>
+        </select>
 
-        <div class="item-top">
-            <h3>{{ item.item_name }}</h3>
-            <span class="badge">{{ item.status }}</span>
-        </div>
+        <button class="btn btn-primary" type="submit">查询</button>
+    </form>
 
-        <div class="item-meta">
-            <span>类别：{{ item.category }}</span>
-            <span>颜色：{{ item.color or "未填写" }}</span>
-            <span>日期：{{ item.event_date }}</span>
-        </div>
+    <div class="card-list">
+        {% for item in items %}
+        <a class="item-card link-card" href="{{ url_for('detail', kind=kind, item_id=item.id) }}">
+            
+            <div class="item-image-box">
+                {% if item.image_url %}
+                    <img src="{{ item.image_url }}" alt="物品图片" loading="lazy" decoding="async">
+                {% else %}
+                    <div class="no-image small">暂无图片</div>
+                {% endif %}
+            </div>
 
-        <div class="item-meta">
-            <span>地点：{{ item.location }}</span>
-            <span>联系人：{{ item.contact }}</span>
-        </div>
+            <div class="item-top">
+                <h3>{{ item.item_name }}</h3>
+                <span class="badge">{{ item.status }}</span>
+            </div>
 
-        <p class="item-desc">{{ item.description or "暂无详细描述" }}</p>
-    </a>
-    {% else %}
-    <div class="empty-box">暂无符合条件的数据</div>
-    {% endfor %}
-</div>
-```
+            <div class="item-meta">
+                <span>类别：{{ item.category }}</span>
+                <span>颜色：{{ item.color or "未填写" }}</span>
+                <span>日期：{{ item.event_date }}</span>
+            </div>
 
+            <div class="item-meta">
+                <span>地点：{{ item.location }}</span>
+                <span>联系人：{{ item.contact }}</span>
+            </div>
+
+            <p class="item-desc">{{ item.description or "暂无详细描述" }}</p>
+        </a>
+        {% else %}
+        <div class="empty-box">暂无符合条件的数据</div>
+        {% endfor %}
+    </div>
 </div>
 {% endblock %}

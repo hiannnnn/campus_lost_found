@@ -876,3 +876,46 @@ textarea {
     border-radius: 14px;
     background: #111;
 }
+.admin-tabs {
+    display: flex;
+    gap: 12px;
+    margin-top: 16px;
+    margin-bottom: 18px;
+}
+
+.admin-tab {
+    padding: 10px 20px;
+    border-radius: 999px;
+    font-weight: 900;
+    font-size: 15px;
+    background: #edf3fb;
+    color: var(--text-dark);
+    transition: 0.22s ease;
+    border: 1px solid var(--border);
+}
+
+.admin-tab:hover {
+    background: #e3ecf8;
+    transform: translateY(-2px);
+}
+
+.admin-tab.active {
+    background: linear-gradient(135deg, var(--gold), var(--gold-dark));
+    color: #fff;
+    box-shadow: 0 8px 20px rgba(190, 145, 62, 0.25);
+}
+
+
+.admin-search {
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+}
+
+.admin-search input {
+    min-height: 44px;
+}
+
+
+.admin-card {
+    word-break: break-word;
+}

@@ -8,81 +8,111 @@
         <h2>后台管理</h2>
         <a class="btn btn-secondary btn-small" href="{{ url_for('admin_logout') }}">退出登录</a>
     </div>
-</div>
 
-<div class="grid-two">
-    <div class="panel">
-        <div class="panel-header">
-            <h2>失物信息管理</h2>
-        </div>
+    <div class="admin-tabs">
+        <a class="admin-tab {% if active_tab == 'lost' %}active{% endif %}"
+           href="{{ url_for('admin', tab='lost') }}">
+            失物信息管理
+        </a>
 
-        {% for item in lost_items %}
-        <div class="admin-card">
-            <h3>{{ item.item_name }}</h3>
-            <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
-            <p>当前状态：{{ item.status }}</p>
-            <p>管理码：<strong>{{ item.manage_code }}</strong></p>
+        <a class="admin-tab {% if active_tab == 'found' %}active{% endif %}"
+           href="{{ url_for('admin', tab='found') }}">
+            招领信息管理
+        </a>
 
-            <div class="admin-actions">
-                <form method="post" action="{{ url_for('update_status', kind='lost', item_id=item.id) }}" class="admin-inline">
-                    <select name="status">
-                        <option value="未找回" {% if item.status == "未找回" %}selected{% endif %}>未找回</option>
-                        <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
-                        <option value="已找回" {% if item.status == "已找回" %}selected{% endif %}>已找回</option>
-                    </select>
-                    <button class="btn btn-primary btn-small" type="submit">确认修改状态</button>
-                </form>
-
-                <div class="admin-inline">
-                    <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">详情</a>
-                    <form method="post" action="{{ url_for('delete_item', kind='lost', item_id=item.id) }}">
-                        <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条失物信息吗？')">删除</button>
-                    </form>
-                </div>
-            </div>
-        </div>
-        {% else %}
-        <div class="empty-box">暂无失物信息</div>
-        {% endfor %}
+        <a class="admin-tab {% if active_tab == 'comments' %}active{% endif %}"
+           href="{{ url_for('admin', tab='comments') }}">
+            留言管理
+        </a>
     </div>
 
-    <div class="panel">
-        <div class="panel-header">
-            <h2>招领信息管理</h2>
-        </div>
-
-        {% for item in found_items %}
-        <div class="admin-card">
-            <h3>{{ item.item_name }}</h3>
-            <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
-            <p>当前状态：{{ item.status }}</p>
-            <p>管理码：<strong>{{ item.manage_code }}</strong></p>
-
-            <div class="admin-actions">
-                <form method="post" action="{{ url_for('update_status', kind='found', item_id=item.id) }}" class="admin-inline">
-                    <select name="status">
-                        <option value="待认领" {% if item.status == "待认领" %}selected{% endif %}>待认领</option>
-                        <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
-                        <option value="已认领" {% if item.status == "已认领" %}selected{% endif %}>已认领</option>
-                    </select>
-                    <button class="btn btn-primary btn-small" type="submit">确认修改状态</button>
-                </form>
-
-                <div class="admin-inline">
-                    <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='found', item_id=item.id) }}">详情</a>
-                    <form method="post" action="{{ url_for('delete_item', kind='found', item_id=item.id) }}">
-                        <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条招领信息吗？')">删除</button>
-                    </form>
-                </div>
-            </div>
-        </div>
-        {% else %}
-        <div class="empty-box">暂无招领信息</div>
-        {% endfor %}
-    </div>
+    <form method="get" action="{{ url_for('admin') }}" class="search-bar admin-search">
+        <input type="hidden" name="tab" value="{{ active_tab }}">
+        <input type="text" name="keyword" value="{{ keyword }}" placeholder="搜索名称、地点、类别、状态、管理码或留言内容">
+        <button class="btn btn-primary" type="submit">搜索</button>
+        <a class="btn btn-secondary" href="{{ url_for('admin', tab=active_tab) }}">清空</a>
+    </form>
 </div>
 
-<div class="panel" style="margin-top: 24px;">
+
+{% if active_tab == "lost" %}
+<div class="panel">
+    <div class="panel-header">
+        <h2>失物信息管理</h2>
+    </div>
+
+    {% for item in lost_items %}
+    <div class="admin-card">
+        <h3>{{ item.item_name }}</h3>
+        <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
+        <p>当前状态：{{ item.status }}</p>
+        <p>管理码：<strong>{{ item.manage_code }}</strong></p>
+
+        <div class="admin-actions">
+            <form method="post" action="{{ url_for('update_status', kind='lost', item_id=item.id) }}" class="admin-inline">
+                <select name="status">
+                    <option value="未找回" {% if item.status == "未找回" %}selected{% endif %}>未找回</option>
+                    <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
+                    <option value="已找回" {% if item.status == "已找回" %}selected{% endif %}>已找回</option>
+                </select>
+                <button class="btn btn-primary btn-small" type="submit">确认修改状态</button>
+            </form>
+
+            <div class="admin-inline">
+                <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">详情</a>
+                <form method="post" action="{{ url_for('delete_item', kind='lost', item_id=item.id) }}">
+                    <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条失物信息吗？')">删除</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="empty-box">暂无失物信息</div>
+    {% endfor %}
+</div>
+{% endif %}
+
+
+{% if active_tab == "found" %}
+<div class="panel">
+    <div class="panel-header">
+        <h2>招领信息管理</h2>
+    </div>
+
+    {% for item in found_items %}
+    <div class="admin-card">
+        <h3>{{ item.item_name }}</h3>
+        <p>{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</p>
+        <p>当前状态：{{ item.status }}</p>
+        <p>管理码：<strong>{{ item.manage_code }}</strong></p>
+
+        <div class="admin-actions">
+            <form method="post" action="{{ url_for('update_status', kind='found', item_id=item.id) }}" class="admin-inline">
+                <select name="status">
+                    <option value="待认领" {% if item.status == "待认领" %}selected{% endif %}>待认领</option>
+                    <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
+                    <option value="已认领" {% if item.status == "已认领" %}selected{% endif %}>已认领</option>
+                </select>
+                <button class="btn btn-primary btn-small" type="submit">确认修改状态</button>
+            </form>
+
+            <div class="admin-inline">
+                <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='found', item_id=item.id) }}">详情</a>
+                <form method="post" action="{{ url_for('delete_item', kind='found', item_id=item.id) }}">
+                    <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条招领信息吗？')">删除</button>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="empty-box">暂无招领信息</div>
+    {% endfor %}
+</div>
+{% endif %}
+
+
+{% if active_tab == "comments" %}
+<div class="panel">
     <div class="panel-header">
         <h2>留言管理</h2>
     </div>
@@ -106,4 +136,5 @@
     <div class="empty-box">暂无留言</div>
     {% endfor %}
 </div>
+{% endif %}
 {% endblock %}

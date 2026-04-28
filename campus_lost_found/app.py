@@ -197,7 +197,7 @@ def get_comments(kind, item_id):
     })
 
 
-def record_exists_recent(table, item_name, category, event_date, location, contact):
+def find_existing_record(table, item_name, category, event_date, location, contact):
     rows = sb_select(table, {
         "item_name": f"eq.{item_name}",
         "category": f"eq.{category}",
@@ -207,7 +207,7 @@ def record_exists_recent(table, item_name, category, event_date, location, conta
         "limit": "1"
     })
 
-    return len(rows) > 0
+    return rows[0] if rows else None
 
 
 def compress_image(file_storage, max_size=(900, 900), quality=78):
@@ -304,6 +304,59 @@ def calc_match_score(lost, found):
     return score, reasons
 
 
+def filter_admin_items(items, keyword):
+    keyword = (keyword or "").strip().lower()
+
+    if not keyword:
+        return items
+
+    result = []
+
+    for item in items:
+        text = " ".join([
+            str(item.get("id") or ""),
+            item.get("item_name") or "",
+            item.get("category") or "",
+            item.get("color") or "",
+            item.get("event_date") or "",
+            item.get("location") or "",
+            item.get("contact") or "",
+            item.get("status") or "",
+            item.get("description") or "",
+            item.get("manage_code") or "",
+        ]).lower()
+
+        if keyword in text:
+            result.append(item)
+
+    return result
+
+
+def filter_admin_comments(comments, keyword):
+    keyword = (keyword or "").strip().lower()
+
+    if not keyword:
+        return comments
+
+    result = []
+
+    for comment in comments:
+        text = " ".join([
+            str(comment.get("id") or ""),
+            comment.get("item_kind") or "",
+            str(comment.get("item_id") or ""),
+            comment.get("nickname") or "",
+            comment.get("contact") or "",
+            comment.get("message") or "",
+            comment.get("created_at") or "",
+        ]).lower()
+
+        if keyword in text:
+            result.append(comment)
+
+    return result
+
+
 @app.route("/")
 def index():
     lost_items = sb_select("lost_items", {"order": "id.desc"})
@@ -328,10 +381,6 @@ def publish(kind):
     if request.method == "POST":
         ip = get_client_ip()
 
-        if is_duplicate_submit(ip):
-            flash("请勿重复提交，请稍后再试。", "warning")
-            return redirect(url_for("publish", kind=kind))
-
         item_name = request.form.get("item_name", "").strip()
         category = request.form.get("category", "").strip()
         color = request.form.get("color", "").strip()
@@ -347,9 +396,17 @@ def publish(kind):
 
         table = get_table_name(kind)
 
-        if record_exists_recent(table, item_name, category, event_date, location, contact):
-            flash("该信息已发布，请勿重复提交。", "warning")
-            return redirect(url_for("list_items", kind=kind))
+        existing_item = find_existing_record(table, item_name, category, event_date, location, contact)
+        if existing_item:
+            flash(
+                f"该信息已发布。信息ID：{existing_item.get('id')}，管理码：{existing_item.get('manage_code')}。请截图保存。",
+                "success"
+            )
+            return redirect(url_for("detail", kind=kind, item_id=existing_item.get("id"), show_code=1))
+
+        if is_duplicate_submit(ip):
+            flash("请勿重复提交，请稍后再试。", "warning")
+            return render_template("publish.html", kind=kind)
 
         image_url = upload_image_to_supabase(image_file)
         manage_code = generate_manage_code()
@@ -375,6 +432,13 @@ def publish(kind):
             return render_template("publish.html", kind=kind)
 
         item_id = created_item.get("id")
+
+        session["last_publish"] = {
+            "kind": kind,
+            "item_id": item_id,
+            "manage_code": manage_code,
+            "time": time()
+        }
 
         flash(f"发布成功！信息ID：{item_id}，管理码：{manage_code}。请立即截图保存。", "success")
         return redirect(url_for("detail", kind=kind, item_id=item_id, show_code=1))
@@ -643,12 +707,24 @@ def admin():
     if not require_admin():
         return redirect(url_for("admin_login"))
 
+    tab = request.args.get("tab", "lost").strip()
+    keyword = request.args.get("keyword", "").strip()
+
+    if tab not in {"lost", "found", "comments"}:
+        tab = "lost"
+
     lost_items = sb_select("lost_items", {"order": "id.desc"})
     found_items = sb_select("found_items", {"order": "id.desc"})
     comments = sb_select("comments", {"order": "id.desc"})
 
+    lost_items = filter_admin_items(lost_items, keyword if tab == "lost" else "")
+    found_items = filter_admin_items(found_items, keyword if tab == "found" else "")
+    comments = filter_admin_comments(comments, keyword if tab == "comments" else "")
+
     return render_template(
         "admin.html",
+        active_tab=tab,
+        keyword=keyword,
         lost_items=lost_items,
         found_items=found_items,
         comments=comments
@@ -669,7 +745,7 @@ def update_status(kind, item_id):
     sb_update(table, item_id, {"status": new_status})
 
     flash("状态更新成功。", "success")
-    return redirect(url_for("admin"))
+    return redirect(url_for("admin", tab=kind))
 
 
 @app.route("/delete/<kind>/<int:item_id>", methods=["POST"])
@@ -684,7 +760,7 @@ def delete_item(kind, item_id):
     sb_delete(table, item_id)
 
     flash("记录已删除。", "success")
-    return redirect(url_for("admin"))
+    return redirect(url_for("admin", tab=kind))
 
 
 @app.route("/admin/comment/delete/<int:comment_id>", methods=["POST"])
@@ -695,7 +771,7 @@ def delete_comment(comment_id):
     sb_delete("comments", comment_id)
 
     flash("留言已删除。", "success")
-    return redirect(url_for("admin"))
+    return redirect(url_for("admin", tab="comments"))
 
 
 if __name__ == "__main__":

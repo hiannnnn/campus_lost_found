@@ -1,5 +1,29 @@
+import {
+  pipeline,
+  env
+} from "https://unpkg.com/@huggingface/transformers@4.3.1";
 
-import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.1";
+// 1. 模型文件改用 Hugging Face 镜像地址
+env.remoteHost = "https://hf-mirror.com";
+env.remotePathTemplate = "{model}/resolve/{revision}/{file}";
+
+// 2. 保留浏览器缓存，减少重复下载
+env.useBrowserCache = true;
+
+// 3. ONNX WebAssembly 运行文件改用备用 CDN
+const ort = env.backends.onnx;
+const ortVersion = ort.versions?.web;
+
+if (ortVersion) {
+  const wasmBase =
+    `https://unpkg.com/onnxruntime-web@${ortVersion}/dist/`;
+
+  ort.wasm.wasmPaths = {
+    mjs: `${wasmBase}ort-wasm-simd-threaded.asyncify.mjs`,
+    wasm: `${wasmBase}ort-wasm-simd-threaded.asyncify.wasm`
+  };
+}
+
 
 const IMAGE_MODEL = "Xenova/dinov2-small";
 const TEXT_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";

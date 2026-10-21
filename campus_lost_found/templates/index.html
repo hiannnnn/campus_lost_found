@@ -1,28 +1,22 @@
 {% extends "base.html" %}
 
-{% block title %}首页 - 山东建筑大学校园失物招领系统{% endblock %}
+{% block title %}首页 - 校园失物招领平台{% endblock %}
 
 {% block content %}
 
 <section class="home-hero">
-    <div class="hero-bg-slider">
-        <div class="hero-bg bg1"></div>
-        <div class="hero-bg bg2"></div>
-        <div class="hero-bg bg3"></div>
-    </div>
+    <div class="home-hero-inner" style="display:flex; gap:32px; align-items:stretch; flex-wrap:wrap;">
 
-    <div class="hero-mask"></div>
-
-    <div class="home-hero-inner">
-        <div class="hero-copy">
+        <!-- 左侧主内容 -->
+        <div class="hero-copy" style="flex:1; min-width:320px;">
             <h1>
-                山东建筑大学<br>
-                <span>校园失物招领平台</span>
+                校园失物招领平台<br>
+                <span>让每一件遗失物，都更快找到归属</span>
             </h1>
 
             <div class="hero-line"></div>
 
-            <p>拾物传递温暖 · 失物找到归属</p>
+            <p>发布更便捷，查找更高效，匹配更智能。</p>
 
             <div class="hero-actions">
                 <a class="btn btn-gold" href="{{ url_for('publish', kind='lost') }}">发布失物</a>
@@ -33,17 +27,17 @@
             <div class="feature-row">
                 <a class="feature-card" href="{{ url_for('publish', kind='lost') }}">
                     <strong>便捷发布</strong>
-                    <span>快速发布失物招领信息</span>
+                    <span>快速发布失物或招领信息</span>
                 </a>
 
                 <a class="feature-card" href="{{ url_for('match_page') }}">
                     <strong>智能匹配</strong>
-                    <span>AI辅助提高匹配效率</span>
+                    <span>AI辅助分析图片与文本线索</span>
                 </a>
 
                 <a class="feature-card" href="{{ url_for('manage_lookup') }}">
                     <strong>高效管理</strong>
-                    <span>信息分类与状态跟踪</span>
+                    <span>信息分类、状态跟踪、结果查询</span>
                 </a>
 
                 <a class="feature-card" href="{{ url_for('list_items', kind='found') }}">
@@ -52,6 +46,57 @@
                 </a>
             </div>
         </div>
+
+        <!-- 右侧替代原来三张流动图的内容 -->
+        <div class="hero-side" style="flex:0 0 360px; min-width:300px; display:flex; flex-direction:column; gap:16px;">
+            <div class="panel" style="padding:22px;">
+                <div class="panel-header" style="margin-bottom:12px;">
+                    <h2 style="margin:0;">平台服务</h2>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:12px;">
+                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
+                        <strong style="display:block; margin-bottom:6px;">发布信息</strong>
+                        <span>支持失物与招领双向发布，信息录入更清晰。</span>
+                    </div>
+                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
+                        <strong style="display:block; margin-bottom:6px;">智能匹配</strong>
+                        <span>结合文本与图片线索，辅助筛选更可能的匹配结果。</span>
+                    </div>
+                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
+                        <strong style="display:block; margin-bottom:6px;">快速认领</strong>
+                        <span>通过地点、时间、类别等信息，加快失物回归。</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel" style="padding:22px;">
+                <div class="panel-header" style="margin-bottom:12px;">
+                    <h2 style="margin:0;">常见物品类型</h2>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:10px;">
+                    <span class="btn btn-light" style="pointer-events:none;">证件</span>
+                    <span class="btn btn-light" style="pointer-events:none;">钥匙</span>
+                    <span class="btn btn-light" style="pointer-events:none;">耳机</span>
+                    <span class="btn btn-light" style="pointer-events:none;">充电宝</span>
+                    <span class="btn btn-light" style="pointer-events:none;">钱包</span>
+                    <span class="btn btn-light" style="pointer-events:none;">书本</span>
+                    <span class="btn btn-light" style="pointer-events:none;">水杯</span>
+                    <span class="btn btn-light" style="pointer-events:none;">电子设备</span>
+                </div>
+            </div>
+
+            <div class="panel" style="padding:22px;">
+                <div class="panel-header" style="margin-bottom:12px;">
+                    <h2 style="margin:0;">使用流程</h2>
+                </div>
+                <div style="line-height:1.9;">
+                    1. 发布失物 / 招领信息<br>
+                    2. 查看大厅或进入智能匹配<br>
+                    3. 联系对应人员完成认领
+                </div>
+            </div>
+        </div>
+
     </div>
 </section>
 

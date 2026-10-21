@@ -1,168 +1,350 @@
+
 {% extends "base.html" %}
 
-{% block title %}首页 - 校园失物招领平台{% endblock %}
+{% block title %}
+{{ "失物大厅" if kind == "lost" else "招领大厅" }} - 校园失物招领平台
+{% endblock %}
 
 {% block content %}
 
-<section class="home-hero">
-    <div class="home-hero-inner" style="display:flex; gap:32px; align-items:stretch; flex-wrap:wrap;">
+<style>
+    .list-page {
+        max-width: 1320px;
+        margin: 0 auto;
+    }
 
-        <!-- 左侧主内容 -->
-        <div class="hero-copy" style="flex:1; min-width:320px;">
-            <h1>
-                校园失物招领平台<br>
-                <span>让每一件遗失物，都更快找到归属</span>
-            </h1>
+    .list-page .list-heading {
+        margin: 0;
+        color: var(--text-dark);
+        font-size: 28px;
+        font-weight: 950;
+    }
 
-            <div class="hero-line"></div>
+    .list-page .list-intro {
+        margin: 10px 0 24px;
+        color: var(--text-light);
+        line-height: 1.8;
+    }
 
-            <p>发布更便捷，查找更高效，匹配更智能。</p>
+    .list-page .search-bar-5 {
+        display: grid;
+        grid-template-columns: 2fr 1.2fr 1.2fr 1.2fr auto;
+        gap: 14px;
+        align-items: center;
+        margin-bottom: 28px;
+    }
 
-            <div class="hero-actions">
-                <a class="btn btn-gold" href="{{ url_for('publish', kind='lost') }}">发布失物</a>
-                <a class="btn btn-light" href="{{ url_for('match_page') }}">智能匹配</a>
-                <a class="btn btn-outline-light" href="{{ url_for('manage_lookup') }}">我的信息管理</a>
-            </div>
+    .list-page .card-list {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+    }
 
-            <div class="feature-row">
-                <a class="feature-card" href="{{ url_for('publish', kind='lost') }}">
-                    <strong>便捷发布</strong>
-                    <span>快速发布失物或招领信息</span>
-                </a>
+    .list-page .link-card {
+        display: block;
+        color: inherit;
+        text-decoration: none;
+        min-width: 0;
+    }
 
-                <a class="feature-card" href="{{ url_for('match_page') }}">
-                    <strong>智能匹配</strong>
-                    <span>AI辅助分析图片与文本线索</span>
-                </a>
+    .list-page .list-item-layout {
+        display: grid;
+        grid-template-columns: 150px minmax(0, 1fr);
+        align-items: start;
+        gap: 24px;
+    }
 
-                <a class="feature-card" href="{{ url_for('manage_lookup') }}">
-                    <strong>高效管理</strong>
-                    <span>信息分类、状态跟踪、结果查询</span>
-                </a>
+    .list-page .item-image-box {
+        width: 150px;
+        height: 150px;
+        margin: 0;
+        border-radius: 16px;
+        overflow: hidden;
+        background: #f2f5fa;
+        border: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
 
-                <a class="feature-card" href="{{ url_for('list_items', kind='found') }}">
-                    <strong>快速认领</strong>
-                    <span>查看招领信息，寻找失物线索</span>
-                </a>
-            </div>
-        </div>
+    .list-page .item-image-box img {
+        width: 100%;
+        height: 100%;
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+    }
 
-        <!-- 右侧替代原来三张流动图的内容 -->
-        <div class="hero-side" style="flex:0 0 360px; min-width:300px; display:flex; flex-direction:column; gap:16px;">
-            <div class="panel" style="padding:22px;">
-                <div class="panel-header" style="margin-bottom:12px;">
-                    <h2 style="margin:0;">平台服务</h2>
-                </div>
-                <div style="display:flex; flex-direction:column; gap:12px;">
-                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
-                        <strong style="display:block; margin-bottom:6px;">发布信息</strong>
-                        <span>支持失物与招领双向发布，信息录入更清晰。</span>
-                    </div>
-                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
-                        <strong style="display:block; margin-bottom:6px;">智能匹配</strong>
-                        <span>结合文本与图片线索，辅助筛选更可能的匹配结果。</span>
-                    </div>
-                    <div style="padding:14px 16px; border-radius:14px; background:rgba(255,255,255,0.08);">
-                        <strong style="display:block; margin-bottom:6px;">快速认领</strong>
-                        <span>通过地点、时间、类别等信息，加快失物回归。</span>
-                    </div>
-                </div>
-            </div>
+    .list-page .list-item-content {
+        min-width: 0;
+    }
 
-            <div class="panel" style="padding:22px;">
-                <div class="panel-header" style="margin-bottom:12px;">
-                    <h2 style="margin:0;">常见物品类型</h2>
-                </div>
-                <div style="display:flex; flex-wrap:wrap; gap:10px;">
-                    <span class="btn btn-light" style="pointer-events:none;">证件</span>
-                    <span class="btn btn-light" style="pointer-events:none;">钥匙</span>
-                    <span class="btn btn-light" style="pointer-events:none;">耳机</span>
-                    <span class="btn btn-light" style="pointer-events:none;">充电宝</span>
-                    <span class="btn btn-light" style="pointer-events:none;">钱包</span>
-                    <span class="btn btn-light" style="pointer-events:none;">书本</span>
-                    <span class="btn btn-light" style="pointer-events:none;">水杯</span>
-                    <span class="btn btn-light" style="pointer-events:none;">电子设备</span>
-                </div>
-            </div>
+    .list-page .item-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 12px;
+    }
 
-            <div class="panel" style="padding:22px;">
-                <div class="panel-header" style="margin-bottom:12px;">
-                    <h2 style="margin:0;">使用流程</h2>
-                </div>
-                <div style="line-height:1.9;">
-                    1. 发布失物 / 招领信息<br>
-                    2. 查看大厅或进入智能匹配<br>
-                    3. 联系对应人员完成认领
-                </div>
-            </div>
-        </div>
+    .list-page .item-top h3 {
+        margin: 0;
+        color: var(--text-dark);
+        font-size: 22px;
+        font-weight: 900;
+        overflow-wrap: anywhere;
+    }
 
-    </div>
-</section>
+    .list-page .item-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px 22px;
+        margin: 7px 0;
+        color: var(--text-light);
+        font-size: 14px;
+        line-height: 1.8;
+    }
 
-<section class="home-stats-wrap">
-    <div class="home-stats">
-        <a class="stat-card" href="{{ url_for('list_items', kind='lost') }}">
-            <div class="stat-num">{{ lost_total }}</div>
-            <div class="stat-label">失物总数</div>
-            <div class="stat-sub">点击查看失物大厅</div>
-        </a>
+    .list-page .item-desc {
+        margin: 12px 0 0;
+        color: var(--text);
+        font-size: 15px;
+        line-height: 1.8;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+    }
 
-        <a class="stat-card" href="{{ url_for('list_items', kind='found') }}">
-            <div class="stat-num">{{ found_total }}</div>
-            <div class="stat-label">招领总数</div>
-            <div class="stat-sub">点击查看招领大厅</div>
-        </a>
+    .list-page .no-image {
+        color: var(--text-light);
+        font-size: 14px;
+        font-weight: 600;
+        text-align: center;
+    }
 
-        <a class="stat-card" href="{{ url_for('list_items', kind='lost', status='未找回') }}">
-            <div class="stat-num">{{ unresolved_lost }}</div>
-            <div class="stat-label">待找回</div>
-            <div class="stat-sub">查看未找回信息</div>
-        </a>
+    .list-page .list-empty {
+        padding: 48px 20px;
+    }
 
-        <a class="stat-card" href="{{ url_for('list_items', kind='found', status='待认领') }}">
-            <div class="stat-num">{{ unclaimed_found }}</div>
-            <div class="stat-label">待认领</div>
-            <div class="stat-sub">查看待认领信息</div>
-        </a>
-    </div>
-</section>
+    @media (max-width: 900px) {
+        .list-page .search-bar-5 {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
 
-<section class="home-content grid-two">
+        .list-page .search-bar-5 button {
+            grid-column: 1 / -1;
+        }
+    }
+
+    @media (max-width: 600px) {
+        .list-page .search-bar-5 {
+            grid-template-columns: 1fr;
+        }
+
+        .list-page .search-bar-5 button {
+            grid-column: auto;
+        }
+
+        .list-page .list-item-layout {
+            grid-template-columns: 1fr;
+            gap: 16px;
+        }
+
+        .list-page .item-image-box {
+            width: 100%;
+            height: 200px;
+        }
+
+        .list-page .item-top h3 {
+            font-size: 19px;
+        }
+    }
+</style>
+
+<section class="list-page">
     <div class="panel">
+
         <div class="panel-header">
-            <h2>最新失物信息</h2>
-            <a href="{{ url_for('list_items', kind='lost') }}">查看全部</a>
+            <h2 class="list-heading">
+                {{ "失物信息大厅" if kind == "lost" else "招领信息大厅" }}
+            </h2>
         </div>
 
-        <div class="list-simple">
-            {% for item in recent_lost %}
-            <a class="simple-item" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">
-                <div class="simple-title">{{ item.item_name }}</div>
-                <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
-            </a>
+        <p class="list-intro">
+            {% if kind == "lost" %}
+                浏览失物信息，查找可能的招领线索。
             {% else %}
-            <div class="empty-box">暂无失物信息</div>
+                浏览招领信息，帮助遗失物品找到主人。
+            {% endif %}
+        </p>
+
+        <form
+            method="get"
+            action="{{ url_for('list_items', kind=kind) }}"
+            class="search-bar search-bar-5"
+        >
+            <input
+                type="text"
+                name="keyword"
+                value="{{ keyword }}"
+                placeholder="关键词：物品名称 / 描述"
+                aria-label="搜索物品名称或描述"
+            >
+
+            <select name="category" aria-label="物品类别">
+                <option value="">全部类别</option>
+                {% for c in all_categories %}
+                <option
+                    value="{{ c }}"
+                    {% if category == c %}selected{% endif %}
+                >
+                    {{ c }}
+                </option>
+                {% endfor %}
+            </select>
+
+            <input
+                type="text"
+                name="location"
+                value="{{ location }}"
+                placeholder="地点"
+                aria-label="搜索地点"
+            >
+
+            <select name="status" aria-label="信息状态">
+                <option value="">全部状态</option>
+
+                {% if kind == "lost" %}
+                    <option
+                        value="未找回"
+                        {% if status == "未找回" %}selected{% endif %}
+                    >
+                        未找回
+                    </option>
+
+                    <option
+                        value="匹配中"
+                        {% if status == "匹配中" %}selected{% endif %}
+                    >
+                        匹配中
+                    </option>
+
+                    <option
+                        value="已找回"
+                        {% if status == "已找回" %}selected{% endif %}
+                    >
+                        已找回
+                    </option>
+                {% else %}
+                    <option
+                        value="待认领"
+                        {% if status == "待认领" %}selected{% endif %}
+                    >
+                        待认领
+                    </option>
+
+                    <option
+                        value="匹配中"
+                        {% if status == "匹配中" %}selected{% endif %}
+                    >
+                        匹配中
+                    </option>
+
+                    <option
+                        value="已认领"
+                        {% if status == "已认领" %}selected{% endif %}
+                    >
+                        已认领
+                    </option>
+                {% endif %}
+            </select>
+
+            <button class="btn btn-primary" type="submit">
+                查询
+            </button>
+        </form>
+
+        <div class="card-list">
+            {% for item in items %}
+
+            <a
+                class="item-card link-card"
+                href="{{ url_for('detail', kind=kind, item_id=item.id) }}"
+            >
+                <div class="list-item-layout">
+
+                    <div class="item-image-box">
+                        {% if item.image_url %}
+                            <img
+                                src="{{ item.image_url }}"
+                                alt="{{ item.item_name }}的物品图片"
+                                loading="lazy"
+                                decoding="async"
+                            >
+                        {% else %}
+                            <div class="no-image">
+                                暂无图片
+                            </div>
+                        {% endif %}
+                    </div>
+
+                    <div class="list-item-content">
+
+                        <div class="item-top">
+                            <h3>{{ item.item_name }}</h3>
+                            <span class="badge">
+                                {{ item.status or "状态未知" }}
+                            </span>
+                        </div>
+
+                        <div class="item-meta">
+                            <span>
+                                类别：{{ item.category or "未填写" }}
+                            </span>
+
+                            <span>
+                                颜色：{{ item.color or "未填写" }}
+                            </span>
+
+                            <span>
+                                日期：{{ item.event_date or "未填写" }}
+                            </span>
+                        </div>
+
+                        <div class="item-meta">
+                            <span>
+                                地点：{{ item.location or "未填写" }}
+                            </span>
+                        </div>
+
+                        <p class="item-desc">
+                            {{ item.description or "暂无详细描述" }}
+                        </p>
+
+                    </div>
+                </div>
+            </a>
+
+            {% else %}
+
+            <div class="empty-box list-empty">
+                <div style="font-size: 18px; font-weight: 800; margin-bottom: 10px;">
+                    暂无符合条件的信息
+                </div>
+
+                <div>
+                    {% if kind == "lost" %}
+                        当前没有符合条件的失物记录，可以调整筛选条件或发布失物信息。
+                    {% else %}
+                        当前没有符合条件的招领记录，可以调整筛选条件或发布招领信息。
+                    {% endif %}
+                </div>
+            </div>
+
             {% endfor %}
         </div>
-    </div>
 
-    <div class="panel">
-        <div class="panel-header">
-            <h2>最新招领信息</h2>
-            <a href="{{ url_for('list_items', kind='found') }}">查看全部</a>
-        </div>
-
-        <div class="list-simple">
-            {% for item in recent_found %}
-            <a class="simple-item" href="{{ url_for('detail', kind='found', item_id=item.id) }}">
-                <div class="simple-title">{{ item.item_name }}</div>
-                <div class="simple-meta">{{ item.category }}｜{{ item.location }}｜{{ item.event_date }}</div>
-            </a>
-            {% else %}
-            <div class="empty-box">暂无招领信息</div>
-            {% endfor %}
-        </div>
     </div>
 </section>
 

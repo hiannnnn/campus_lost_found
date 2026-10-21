@@ -1,43 +1,8 @@
+
 import os
-
-
-def _load_local_env_file():
-    """Load simple KEY=VALUE entries from a project-root .env file."""
-    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    if not os.path.isfile(env_path):
-        return
-
-    try:
-        with open(env_path, "r", encoding="utf-8-sig") as env_file:
-            for raw_line in env_file:
-                line = raw_line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("export "):
-                    line = line[7:].strip()
-                if "=" not in line:
-                    continue
-
-                key, value = line.split("=", 1)
-                key = key.strip()
-                value = value.strip()
-
-                if (
-                    len(value) >= 2
-                    and value[0] == value[-1]
-                    and value[0] in {"\"", "'"}
-                ):
-                    value = value[1:-1]
-
-                if key and not os.environ.get(key):
-                    os.environ[key] = value
-    except OSError as exc:
-        print("Could not read local .env file:", exc)
-
-
-_load_local_env_file()
-
 import secrets
+import hashlib
+import tempfile
 from datetime import datetime
 from difflib import SequenceMatcher
 from io import BytesIO
@@ -55,7 +20,7 @@ from flask import (
     session,
     jsonify,
     Response,
-    stream_with_context,
+    send_file,
 )
 
 from PIL import Image, ImageOps
@@ -63,8 +28,52 @@ from werkzeug.utils import secure_filename
 
 
 # ============================================================
-# 基础配置
+# 1. 本地环境配置
 # ============================================================
+
+def load_local_env():
+    """读取项目根目录的 .env，不覆盖系统中已有的环境变量。"""
+    env_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        ".env",
+    )
+
+    if not os.path.isfile(env_path):
+        return
+
+    try:
+        with open(env_path, "r", encoding="utf-8-sig") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+
+                if not line or line.startswith("#"):
+                    continue
+
+                if line.startswith("export "):
+                    line = line[7:].strip()
+
+                if "=" not in line:
+                    continue
+
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+
+                if (
+                    len(value) >= 2
+                    and value[0] == value[-1]
+                    and value[0] in ("'", '"')
+                ):
+                    value = value[1:-1]
+
+                if key and key not in os.environ:
+                    os.environ[key] = value
+
+    except OSError as exc:
+        print("读取 .env 文件失败：", exc)
+
+
+load_local_env()
 
 SUPABASE_URL = (
     os.environ.get("SUPABASE_URL") or ""
@@ -75,13 +84,15 @@ SUPABASE_KEY = (
 ).strip()
 
 SUPABASE_BUCKET = (
-    os.environ.get("SUPABASE_BUCKET", "uploads") or "uploads"
+    os.environ.get("SUPABASE_BUCKET") or "uploads"
 ).strip()
 
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "123456")
 
-ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
+ALLOWED_EXTENSIONS = {
+    "png", "jpg", "jpeg", "gif", "webp"
+}
 
 app = Flask(__name__)
 
@@ -94,13 +105,13 @@ last_submit_time = {}
 
 
 # ============================================================
-# AI 模型文件代理
+# 2. AI 模型文件代理
 #
-# 浏览器访问本网站的 /model-proxy/... 路由。
-# Flask 服务端从模型上游下载文件，再流式返回浏览器。
+# 浏览器访问：
+# /model-proxy/Xenova/dinov2-small/resolve/main/...
 #
-# 这可以避免浏览器直接访问模型镜像站时遇到 CORS 限制。
-# 只允许指定的公开模型仓库，不能用作任意 URL 代理。
+# Flask 从上游获取模型文件，下载到临时磁盘后再返回。
+# 只允许指定的两个公开模型仓库。
 # ============================================================
 
 MODEL_PROXY_UPSTREAM = (
@@ -113,144 +124,250 @@ ALLOWED_MODEL_REPOS = (
     "Xenova/paraphrase-multilingual-MiniLM-L12-v2",
 )
 
+MODEL_FILE_MAX_BYTES = 250 * 1024 * 1024
+
+
+def get_model_cache_dir():
+    """返回临时模型缓存目录。"""
+    cache_dir = os.path.join(
+        tempfile.gettempdir(),
+        "campus-lost-found-model-cache",
+    )
+    os.makedirs(cache_dir, exist_ok=True)
+    return cache_dir
+
+
+def get_model_cache_path(model_path):
+    """根据模型相对路径生成安全的缓存文件名。"""
+    digest = hashlib.sha256(
+        model_path.encode("utf-8")
+    ).hexdigest()
+
+    extension = os.path.splitext(model_path)[1] or ".bin"
+
+    return os.path.join(
+        get_model_cache_dir(),
+        digest + extension,
+    )
+
+
+def is_allowed_model_path(model_path):
+    """仅允许访问指定仓库的 resolve 路径。"""
+    if (
+        ".." in model_path.split("/")
+        or "\\" in model_path
+        or "\x00" in model_path
+    ):
+        return False
+
+    return any(
+        model_path.startswith(repo + "/resolve/")
+        for repo in ALLOWED_MODEL_REPOS
+    )
+
+
+def send_cached_model_file(cache_path):
+    """从磁盘返回完整文件，由 Flask 正确计算响应长度。"""
+    response = send_file(
+        cache_path,
+        conditional=True,
+        max_age=86400,
+    )
+
+    response.headers["Cache-Control"] = (
+        "public, max-age=86400"
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+    return response
+
 
 @app.route(
     "/model-proxy/<path:model_path>",
     methods=["GET", "HEAD"],
 )
 def model_asset_proxy(model_path):
-    """安全地流式代理允许的公开模型文件。"""
+    """下载并缓存允许的模型文件，再返回给浏览器。"""
 
-    path_parts = model_path.split("/")
-
-    # 防止路径穿越和异常路径
-    if (
-        ".." in path_parts
-        or "\\" in model_path
-        or "\x00" in model_path
-    ):
+    if not is_allowed_model_path(model_path):
         return jsonify({
-            "error": "Invalid model path."
-        }), 400
-
-    # 只允许指定仓库的模型文件
-    allowed = any(
-        model_path.startswith(repo + "/resolve/")
-        for repo in ALLOWED_MODEL_REPOS
-    )
-
-    if not allowed:
-        return jsonify({
-            "error": "Model repository or path is not allowed."
+            "error": "Model path not allowed",
         }), 404
 
-    upstream_url = f"{MODEL_PROXY_UPSTREAM}/{model_path}"
+    upstream_url = (
+        f"{MODEL_PROXY_UPSTREAM}/{model_path}"
+    )
 
-    forwarded_headers = {
-        "User-Agent": "campus-lost-found-model-proxy/1.0",
-        # 使用 identity，避免压缩后的内容长度与转发内容不一致
-        "Accept-Encoding": "identity",
-    }
+    cache_path = get_model_cache_path(model_path)
 
-    for header_name in (
-        "Range",
-        "If-None-Match",
-        "If-Modified-Since",
+    # 已缓存且非空的文件直接返回。
+    if (
+        os.path.isfile(cache_path)
+        and os.path.getsize(cache_path) > 0
     ):
-        value = request.headers.get(header_name)
-        if value:
-            forwarded_headers[header_name] = value
+        return send_cached_model_file(cache_path)
+
+    # 未缓存时，HEAD 请求只查询上游。
+    if request.method == "HEAD":
+        try:
+            upstream = requests.head(
+                upstream_url,
+                timeout=(10, 30),
+                allow_redirects=True,
+                headers={
+                    "User-Agent": "campus-lost-found/1.0",
+                },
+            )
+
+            status = upstream.status_code
+            headers = {}
+
+            for name in (
+                "Content-Type",
+                "Content-Length",
+                "Accept-Ranges",
+                "ETag",
+                "Last-Modified",
+            ):
+                value = upstream.headers.get(name)
+                if value:
+                    headers[name] = value
+
+            upstream.close()
+
+            if status >= 400:
+                return jsonify({
+                    "error": "Model upstream HEAD failed",
+                    "upstream_status": status,
+                }), 502
+
+            return Response(status=status, headers=headers)
+
+        except requests.RequestException:
+            app.logger.exception(
+                "模型代理 HEAD 请求失败：%s",
+                model_path,
+            )
+
+            return jsonify({
+                "error": "Model upstream unavailable",
+            }), 502
+
+    # 下载到独立临时文件，完成后才替换缓存文件。
+    # 这样避免把未下载完整的模型交给浏览器。
+    temp_path = (
+        cache_path + "." + secrets.token_hex(6) + ".part"
+    )
+
+    upstream = None
 
     try:
-        upstream = requests.request(
-            method=request.method,
-            url=upstream_url,
-            headers=forwarded_headers,
+        upstream = requests.get(
+            upstream_url,
             stream=True,
-            timeout=(15, 180),
             allow_redirects=True,
+            timeout=(15, 180),
+            headers={
+                "User-Agent": "campus-lost-found/1.0",
+                "Accept-Encoding": "identity",
+            },
         )
-    except requests.RequestException as exc:
-        app.logger.warning(
-            "Model proxy upstream request failed: %s",
-            exc,
+
+        if upstream.status_code != 200:
+            status = upstream.status_code
+
+            app.logger.warning(
+                "模型上游返回 HTTP %s：%s",
+                status,
+                model_path,
+            )
+
+            return jsonify({
+                "error": "Model download failed",
+                "upstream_status": status,
+            }), 502
+
+        # 提前检查文件大小。
+        content_length = upstream.headers.get("Content-Length")
+
+        if content_length:
+            try:
+                if int(content_length) > MODEL_FILE_MAX_BYTES:
+                    return jsonify({
+                        "error": "Model file exceeds size limit",
+                    }), 413
+            except ValueError:
+                pass
+
+        total_bytes = 0
+
+        with open(temp_path, "wb") as output:
+            for chunk in upstream.iter_content(
+                chunk_size=64 * 1024,
+            ):
+                if not chunk:
+                    continue
+
+                total_bytes += len(chunk)
+
+                if total_bytes > MODEL_FILE_MAX_BYTES:
+                    raise ValueError(
+                        "Model file exceeds 250 MiB"
+                    )
+
+                output.write(chunk)
+
+        if total_bytes == 0:
+            raise ValueError("Upstream returned an empty file")
+
+        # 只有下载完整后才写入正式缓存。
+        os.replace(temp_path, cache_path)
+
+        app.logger.info(
+            "模型文件已缓存：%s，大小 %s bytes",
+            model_path,
+            total_bytes,
         )
+
+        return send_cached_model_file(cache_path)
+
+    except ValueError as exc:
+        app.logger.warning("模型文件被拒绝：%s", exc)
+
         return jsonify({
-            "error": "Model upstream is unavailable."
-        }), 502
+            "error": str(exc),
+        }), 413
 
-    if upstream.status_code >= 400:
-        status_code = upstream.status_code
-
-        app.logger.warning(
-            "Model proxy upstream returned HTTP %s for %s",
-            status_code,
+    except requests.RequestException:
+        app.logger.exception(
+            "模型下载失败：%s",
             model_path,
         )
 
-        upstream.close()
-
         return jsonify({
-            "error": "Model upstream download failed.",
-            "upstream_status": status_code,
+            "error": "Could not download model from upstream",
         }), 502
 
-    response_headers = {}
+    except OSError:
+        app.logger.exception("模型缓存磁盘操作失败")
 
-    # 只转发与文件下载有关的必要响应头
-    for header_name in (
-        "Content-Type",
-        "Content-Length",
-        "Content-Range",
-        "Accept-Ranges",
-        "ETag",
-        "Last-Modified",
-    ):
-        value = upstream.headers.get(header_name)
-        if value:
-            response_headers[header_name] = value
+        return jsonify({
+            "error": "Could not cache model file",
+        }), 500
 
-    status_code = upstream.status_code
+    finally:
+        if upstream is not None:
+            upstream.close()
 
-    if request.method == "HEAD":
-        upstream.close()
-
-        response = Response(
-            status=status_code,
-            headers=response_headers,
-        )
-    else:
-
-        def stream_model_file():
+        if os.path.exists(temp_path):
             try:
-                for chunk in upstream.iter_content(
-                    chunk_size=64 * 1024
-                ):
-                    if chunk:
-                        yield chunk
-            finally:
-                upstream.close()
-
-        response = Response(
-            stream_with_context(stream_model_file()),
-            status=status_code,
-            headers=response_headers,
-        )
-
-    response.headers.setdefault(
-        "Cache-Control",
-        "public, max-age=86400",
-    )
-    response.headers.setdefault(
-        "X-Content-Type-Options",
-        "nosniff",
-    )
-
-    return response
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 # ============================================================
-# 通用工具函数
+# 3. 通用工具函数
 # ============================================================
 
 def now_str():
@@ -272,12 +389,16 @@ def get_table_name(kind):
 def allowed_file(filename):
     return (
         "." in filename
-        and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+        and filename.rsplit(".", 1)[1].lower()
+        in ALLOWED_EXTENSIONS
     )
 
 
 def get_client_ip():
-    forwarded_for = request.headers.get("X-Forwarded-For", "")
+    forwarded_for = request.headers.get(
+        "X-Forwarded-For",
+        "",
+    )
 
     if forwarded_for:
         return forwarded_for.split(",")[0].strip()
@@ -299,7 +420,7 @@ def is_duplicate_submit(ip, interval=5):
 
 
 # ============================================================
-# Supabase 数据库操作
+# 4. Supabase 数据库操作
 # ============================================================
 
 def check_supabase_config():
@@ -332,7 +453,7 @@ def handle_response(response):
 
     try:
         return response.json()
-    except Exception:
+    except ValueError:
         return None
 
 
@@ -501,7 +622,7 @@ def find_existing_record(
 
 
 # ============================================================
-# 图片压缩与 Supabase Storage
+# 5. 图片压缩与 Supabase Storage
 # ============================================================
 
 def compress_image(
@@ -512,18 +633,22 @@ def compress_image(
     image = Image.open(file_storage)
     image = ImageOps.exif_transpose(image)
 
-    if image.mode in ("RGBA", "P"):
+    if image.mode not in ("RGB", "L"):
+        image = image.convert("RGB")
+    elif image.mode == "L":
         image = image.convert("RGB")
 
     image.thumbnail(max_size)
 
     output = BytesIO()
+
     image.save(
         output,
         format="JPEG",
         quality=quality,
         optimize=True,
     )
+
     output.seek(0)
 
     return output
@@ -531,11 +656,7 @@ def compress_image(
 
 def upload_image_to_supabase(file_storage):
     if not check_supabase_config():
-        print(
-            "Supabase config missing or invalid. Set SUPABASE_URL "
-            "and SUPABASE_KEY in the project-root .env file or "
-            "OS environment."
-        )
+        print("Supabase config missing.")
         return ""
 
     if not file_storage or file_storage.filename == "":
@@ -598,11 +719,10 @@ def upload_image_to_supabase(file_storage):
 
 
 # ============================================================
-# 原有匹配算法与轻量级冲突规则
+# 6. 原有匹配算法
 # ============================================================
 
 def similarity(a, b):
-    """比较两个文本字段的字面相似度。"""
     a = (a or "").strip().lower()
     b = (b or "").strip().lower()
 
@@ -613,7 +733,6 @@ def similarity(a, b):
 
 
 def _known_match_value(value):
-    """空值和明确的未知占位符不参与冲突判断。"""
     value = str(value or "").strip().lower()
 
     return value not in {
@@ -634,7 +753,6 @@ def _known_match_value(value):
 
 
 def _normalize_item_type(value):
-    """统一常见的物品类型名称。"""
     value = (
         str(value or "")
         .strip()
@@ -661,7 +779,6 @@ def _normalize_item_type(value):
 
 
 def infer_item_type(item):
-    """优先使用 item_type，否则根据物品名称进行保守推断。"""
     explicit_type = str(item.get("item_type") or "").strip()
 
     if _known_match_value(explicit_type):
@@ -673,89 +790,62 @@ def infer_item_type(item):
         return ""
 
     rules = [
-        (
-            "power_bank",
-            ("充电宝", "移动电源", "power bank", "powerbank"),
-        ),
-        (
-            "charger",
-            (
-                "充电器",
-                "充电头",
-                "快充设备",
-                "电源适配器",
-                "charger",
-                "adapter",
-            ),
-        ),
-        (
-            "earbuds_case",
-            (
-                "耳机盒",
-                "耳机仓",
-                "充电仓",
-                "耳机充电盒",
-                "airpods case",
-                "earbuds case",
-                "earphone case",
-            ),
-        ),
-        (
-            "usb_drive",
-            ("u盘", "优盘", "usb drive", "flash drive"),
-        ),
-        (
-            "earphones",
-            ("耳机", "airpods", "earbuds", "earphones", "headphones"),
-        ),
-        (
-            "tissue",
-            ("纸巾", "餐巾纸", "抽纸", "tissue", "napkin"),
-        ),
-        (
-            "ring",
-            ("戒指", "指环", "ring"),
-        ),
-        (
-            "plush_toy",
-            ("毛绒玩具", "毛绒公仔", "玩偶", "公仔", "plush toy", "stuffed toy"),
-        ),
-        (
-            "wallet",
-            ("钱包", "wallet"),
-        ),
-        (
-            "keys",
-            ("钥匙", "钥匙扣", "keychain", "keys"),
-        ),
-        (
-            "id_card",
-            ("身份证", "学生证", "校园卡", "银行卡", "证件卡", "id card", "student card"),
-        ),
-        (
-            "phone",
-            ("手机", "iphone", "smartphone", "cell phone"),
-        ),
-        (
-            "laptop",
-            ("笔记本电脑", "laptop", "notebook computer"),
-        ),
-        (
-            "bag",
-            ("书包", "背包", "手提包", "双肩包", "backpack", "handbag"),
-        ),
-        (
-            "glasses",
-            ("眼镜", "glasses", "eyeglasses"),
-        ),
-        (
-            "umbrella",
-            ("雨伞", "折叠伞", "umbrella"),
-        ),
-        (
-            "water_bottle",
-            ("水杯", "保温杯", "水壶", "water bottle"),
-        ),
+        ("power_bank", (
+            "充电宝", "移动电源", "power bank", "powerbank"
+        )),
+        ("charger", (
+            "充电器", "充电头", "快充设备", "电源适配器",
+            "charger", "adapter"
+        )),
+        ("earbuds_case", (
+            "耳机盒", "耳机仓", "充电仓", "耳机充电盒",
+            "airpods case", "earbuds case", "earphone case"
+        )),
+        ("usb_drive", (
+            "u盘", "优盘", "usb drive", "flash drive"
+        )),
+        ("earphones", (
+            "耳机", "airpods", "earbuds", "earphones", "headphones"
+        )),
+        ("tissue", (
+            "纸巾", "餐巾纸", "抽纸", "tissue", "napkin"
+        )),
+        ("ring", (
+            "戒指", "指环", "ring"
+        )),
+        ("plush_toy", (
+            "毛绒玩具", "毛绒公仔", "玩偶", "公仔",
+            "plush toy", "stuffed toy"
+        )),
+        ("wallet", (
+            "钱包", "wallet"
+        )),
+        ("keys", (
+            "钥匙", "钥匙扣", "keychain", "keys"
+        )),
+        ("id_card", (
+            "身份证", "学生证", "校园卡", "银行卡",
+            "证件卡", "id card", "student card"
+        )),
+        ("phone", (
+            "手机", "iphone", "smartphone", "cell phone"
+        )),
+        ("laptop", (
+            "笔记本电脑", "laptop", "notebook computer"
+        )),
+        ("bag", (
+            "书包", "背包", "手提包", "双肩包",
+            "backpack", "handbag"
+        )),
+        ("glasses", (
+            "眼镜", "glasses", "eyeglasses"
+        )),
+        ("umbrella", (
+            "雨伞", "折叠伞", "umbrella"
+        )),
+        ("water_bottle", (
+            "水杯", "保温杯", "水壶", "water bottle"
+        )),
     ]
 
     for item_type, keywords in rules:
@@ -766,7 +856,6 @@ def infer_item_type(item):
 
 
 def infer_brand(item):
-    """优先使用 brand 字段，否则从名称识别常见品牌。"""
     explicit_brand = str(item.get("brand") or "").strip()
 
     if _known_match_value(explicit_brand):
@@ -779,7 +868,9 @@ def infer_brand(item):
         ("vivo", ("vivo",)),
         ("oppo", ("oppo",)),
         ("huawei", ("华为", "huawei")),
-        ("apple", ("airpods", "iphone", "苹果手机", "apple")),
+        ("apple", (
+            "airpods", "iphone", "苹果手机", "apple"
+        )),
         ("samsung", ("三星", "samsung")),
         ("lenovo", ("联想", "lenovo")),
         ("sony", ("索尼", "sony")),
@@ -797,7 +888,6 @@ def infer_brand(item):
 
 
 def _color_family(value):
-    """将明确的单色描述映射到颜色族。"""
     value = (
         str(value or "")
         .strip()
@@ -809,7 +899,9 @@ def _color_family(value):
         return ""
 
     color_rules = {
-        "white": ("白", "白色", "米白", "米白色", "奶白", "奶白色", "象牙白"),
+        "white": (
+            "白", "白色", "米白", "米白色", "奶白", "奶白色", "象牙白"
+        ),
         "black": ("黑", "黑色"),
         "gray": ("灰", "灰色", "银灰", "银灰色", "银色"),
         "red": ("红", "红色"),
@@ -847,18 +939,10 @@ def _color_family(value):
 
 
 def calc_match_score(lost, found):
-    """原有规则匹配 + 明确属性冲突惩罚。"""
     score = 0
     reasons = []
 
-    lost_category = str(lost.get("category") or "").strip()
-    found_category = str(found.get("category") or "").strip()
-
-    if (
-        lost_category
-        and found_category
-        and lost_category == found_category
-    ):
+    if lost.get("category") == found.get("category"):
         score += 35
         reasons.append("类别一致")
 
@@ -869,10 +953,13 @@ def calc_match_score(lost, found):
         score += 25
         reasons.append("物品名称相似")
 
-    lost_color = str(lost.get("color") or "").strip()
-    found_color = str(found.get("color") or "").strip()
-
-    if lost_color and similarity(lost_color, found_color) >= 0.8:
+    if (
+        lost.get("color")
+        and similarity(
+            lost.get("color"),
+            found.get("color"),
+        ) >= 0.8
+    ):
         score += 10
         reasons.append("颜色接近")
 
@@ -910,27 +997,23 @@ def calc_match_score(lost, found):
             f"品牌冲突（{lost_brand} / {found_brand}，-10分）"
         )
 
-    lost_color_family = _color_family(lost_color)
-    found_color_family = _color_family(found_color)
+    lost_color = _color_family(lost.get("color"))
+    found_color = _color_family(found.get("color"))
 
-    if (
-        lost_color_family
-        and found_color_family
-        and lost_color_family != found_color_family
-    ):
+    if lost_color and found_color and lost_color != found_color:
         penalties += 8
         reasons.append("颜色明显冲突（-8分）")
 
-    final_score = max(0, min(100, score - penalties))
+    score = max(0, min(100, score - penalties))
 
     if penalties:
         reasons.append(f"冲突惩罚合计 -{penalties}分")
 
-    return final_score, reasons
+    return score, reasons
 
 
 # ============================================================
-# 管理后台筛选
+# 7. 后台筛选工具
 # ============================================================
 
 def filter_admin_items(items, keyword):
@@ -987,7 +1070,203 @@ def filter_admin_comments(comments, keyword):
 
 
 # ============================================================
-# 页面路由
+# 8. AI 匹配数据接口
+# ============================================================
+
+AI_CANDIDATE_LIMIT = 30
+
+
+def ai_attribute_score(lost, found):
+    """计算类别、颜色、地点的轻量级属性分。"""
+    earned = 0.0
+    available = False
+    reasons = []
+
+    lost_category = str(lost.get("category") or "").strip()
+    found_category = str(found.get("category") or "").strip()
+
+    if (
+        _known_match_value(lost_category)
+        and _known_match_value(found_category)
+    ):
+        available = True
+
+        if lost_category == found_category:
+            earned += 35
+            reasons.append("类别一致")
+        else:
+            reasons.append("类别不一致")
+
+    lost_color = str(lost.get("color") or "").strip()
+    found_color = str(found.get("color") or "").strip()
+
+    if (
+        _known_match_value(lost_color)
+        and _known_match_value(found_color)
+    ):
+        available = True
+
+        family_a = _color_family(lost_color)
+        family_b = _color_family(found_color)
+
+        if (
+            (family_a and family_a == family_b)
+            or similarity(lost_color, found_color) >= 0.8
+        ):
+            earned += 10
+            reasons.append("颜色相近")
+        else:
+            reasons.append("颜色不一致")
+
+    lost_location = str(lost.get("location") or "").strip()
+    found_location = str(found.get("location") or "").strip()
+
+    if (
+        _known_match_value(lost_location)
+        and _known_match_value(found_location)
+    ):
+        available = True
+
+        if similarity(lost_location, found_location) >= 0.2:
+            earned += 15
+            reasons.append("地点相近")
+        else:
+            reasons.append("地点文字差异")
+
+    if not available:
+        return None, reasons
+
+    return round(earned / 60.0 * 100.0, 4), reasons
+
+
+def ai_conflict_penalties(lost, found):
+    penalty = 0.0
+    reasons = []
+
+    lost_type = infer_item_type(lost)
+    found_type = infer_item_type(found)
+
+    if lost_type and found_type and lost_type != found_type:
+        penalty += 30
+        reasons.append(
+            f"具体类型冲突 -30 ({lost_type} / {found_type})"
+        )
+
+    lost_brand = infer_brand(lost)
+    found_brand = infer_brand(found)
+
+    if lost_brand and found_brand and lost_brand != found_brand:
+        penalty += 10
+        reasons.append(
+            f"品牌冲突 -10 ({lost_brand} / {found_brand})"
+        )
+
+    lost_color = _color_family(lost.get("color"))
+    found_color = _color_family(found.get("color"))
+
+    if lost_color and found_color and lost_color != found_color:
+        penalty += 8
+        reasons.append("明确颜色冲突 -8")
+
+    return penalty, reasons
+
+
+def ai_item_payload(item, kind):
+    return {
+        "id": str(item.get("id") or ""),
+        "item_name": item.get("item_name") or "",
+        "category": item.get("category") or "",
+        "item_type": infer_item_type(item),
+        "brand": infer_brand(item),
+        "color": item.get("color") or "",
+        "description": item.get("description") or "",
+        "location": item.get("location") or "",
+        "event_date": item.get("event_date") or "",
+        "image_url": item.get("image_url") or "",
+        "detail_url": url_for(
+            "detail",
+            kind=kind,
+            item_id=item.get("id"),
+        ),
+    }
+
+
+@app.route("/api/ai-match/<lost_id>")
+def ai_match_candidates(lost_id):
+    """返回候选招领数据，由浏览器端执行模型推理。"""
+    if not check_supabase_config():
+        return jsonify({
+            "error": "Supabase configuration is missing.",
+        }), 503
+
+    lost = get_item_by_id("lost_items", lost_id)
+
+    if not lost or lost.get("status") == "已找回":
+        return jsonify({
+            "error": "Lost item was not found or is already resolved.",
+        }), 404
+
+    found_items = sb_select(
+        "found_items",
+        {"order": "id.desc"},
+    )
+
+    found_items = [
+        item for item in found_items
+        if item.get("status") != "已认领"
+    ]
+
+    scored = []
+
+    for found in found_items:
+        rule_score, rule_reasons = calc_match_score(
+            lost,
+            found,
+        )
+
+        attribute_score, attribute_reasons = ai_attribute_score(
+            lost,
+            found,
+        )
+
+        penalty, penalty_reasons = ai_conflict_penalties(
+            lost,
+            found,
+        )
+
+        payload = ai_item_payload(found, "found")
+
+        payload.update({
+            "rule_score": rule_score,
+            "rule_reasons": rule_reasons,
+            "attribute_score": attribute_score,
+            "attribute_reasons": attribute_reasons,
+            "conflict_penalty": penalty,
+            "penalty_reasons": penalty_reasons,
+        })
+
+        scored.append(payload)
+
+    scored.sort(
+        key=lambda item: (
+            -item["rule_score"],
+            str(item["id"]),
+        )
+    )
+
+    total = len(scored)
+
+    return jsonify({
+        "lost": ai_item_payload(lost, "lost"),
+        "candidates": scored[:AI_CANDIDATE_LIMIT],
+        "candidate_total": total,
+        "candidate_limit": AI_CANDIDATE_LIMIT,
+        "truncated": total > AI_CANDIDATE_LIMIT,
+    })
+
+
+# ============================================================
+# 9. 首页、失物招领发布与查询
 # ============================================================
 
 @app.route("/ai-match-test")
@@ -1002,8 +1281,15 @@ def ai_test():
 
 @app.route("/")
 def index():
-    lost_items = sb_select("lost_items", {"order": "id.desc"})
-    found_items = sb_select("found_items", {"order": "id.desc"})
+    lost_items = sb_select(
+        "lost_items",
+        {"order": "id.desc"},
+    )
+
+    found_items = sb_select(
+        "found_items",
+        {"order": "id.desc"},
+    )
 
     return render_template(
         "index.html",
@@ -1030,13 +1316,34 @@ def publish(kind):
     if request.method == "POST":
         ip = get_client_ip()
 
-        item_name = request.form.get("item_name", "").strip()
-        category = request.form.get("category", "").strip()
-        color = request.form.get("color", "").strip()
-        event_date = request.form.get("event_date", "").strip()
-        location = request.form.get("location", "").strip()
-        description = request.form.get("description", "").strip()
-        contact = request.form.get("contact", "").strip()
+        item_name = request.form.get(
+            "item_name", ""
+        ).strip()
+
+        category = request.form.get(
+            "category", ""
+        ).strip()
+
+        color = request.form.get(
+            "color", ""
+        ).strip()
+
+        event_date = request.form.get(
+            "event_date", ""
+        ).strip()
+
+        location = request.form.get(
+            "location", ""
+        ).strip()
+
+        description = request.form.get(
+            "description", ""
+        ).strip()
+
+        contact = request.form.get(
+            "contact", ""
+        ).strip()
+
         image_file = request.files.get("image")
 
         if (
@@ -1054,9 +1361,7 @@ def publish(kind):
 
         if not check_supabase_config():
             flash(
-                "发布失败：本地没有读取到有效的 Supabase 配置。"
-                "请在项目根目录配置 .env，填写 SUPABASE_URL "
-                "和 SUPABASE_KEY，然后重启 Flask。",
+                "发布失败：Supabase 配置缺失，请检查环境变量。",
                 "error",
             )
             return render_template("publish.html", kind=kind)
@@ -1078,6 +1383,7 @@ def publish(kind):
                 f"管理码：{existing_item.get('manage_code')}。请截图保存。",
                 "success",
             )
+
             return redirect(
                 url_for(
                     "detail",
@@ -1124,8 +1430,8 @@ def publish(kind):
         }
 
         flash(
-            f"发布成功！信息ID：{item_id}，管理码：{manage_code}。"
-            "请立即截图保存。",
+            f"发布成功！信息ID：{item_id}，"
+            f"管理码：{manage_code}。请立即截图保存。",
             "success",
         )
 
@@ -1152,14 +1458,23 @@ def list_items(kind):
     status = request.args.get("status", "").strip()
 
     table = get_table_name(kind)
-    items = sb_select(table, {"order": "id.desc"})
+
+    items = sb_select(
+        table,
+        {"order": "id.desc"},
+    )
 
     if keyword:
         keyword_lower = keyword.lower()
+
         items = [
             item for item in items
-            if keyword_lower in (item.get("item_name") or "").lower()
-            or keyword_lower in (item.get("description") or "").lower()
+            if keyword_lower in (
+                item.get("item_name") or ""
+            ).lower()
+            or keyword_lower in (
+                item.get("description") or ""
+            ).lower()
         ]
 
     if category:
@@ -1170,9 +1485,12 @@ def list_items(kind):
 
     if location:
         location_lower = location.lower()
+
         items = [
             item for item in items
-            if location_lower in (item.get("location") or "").lower()
+            if location_lower in (
+                item.get("location") or ""
+            ).lower()
         ]
 
     if status:
@@ -1237,8 +1555,13 @@ def add_comment(kind, item_id):
     message = request.form.get("message", "").strip()
 
     if not nickname or not message:
-        flash("留言失败：昵称和留言内容不能为空。", "error")
-        return redirect(url_for("detail", kind=kind, item_id=item_id))
+        flash(
+            "留言失败：昵称和留言内容不能为空。",
+            "error",
+        )
+        return redirect(
+            url_for("detail", kind=kind, item_id=item_id)
+        )
 
     table = get_table_name(kind)
     item = get_item_by_id(table, item_id)
@@ -1260,207 +1583,19 @@ def add_comment(kind, item_id):
 
     if not created_comment:
         flash("留言失败，请稍后重试。", "error")
-        return redirect(url_for("detail", kind=kind, item_id=item_id))
+        return redirect(
+            url_for("detail", kind=kind, item_id=item_id)
+        )
 
     flash("留言成功，感谢你提供线索。", "success")
-    return redirect(url_for("detail", kind=kind, item_id=item_id))
 
-
-# ============================================================
-# AI 多模态匹配候选数据接口
-# 注意：深度学习模型仍然在浏览器中运行。
-# ============================================================
-
-AI_CANDIDATE_LIMIT = 30
-
-
-def _ai_attribute_score(lost, found):
-    """属性分：类别 35、颜色 10、地点 15，按可用属性计算。"""
-    earned = 0.0
-    reasons = []
-    available = False
-
-    lost_category = str(lost.get("category") or "").strip()
-    found_category = str(found.get("category") or "").strip()
-
-    if (
-        _known_match_value(lost_category)
-        and _known_match_value(found_category)
-    ):
-        available = True
-
-        if lost_category == found_category:
-            earned += 35
-            reasons.append("类别一致")
-        else:
-            reasons.append("类别不一致")
-
-    lost_color = str(lost.get("color") or "").strip()
-    found_color = str(found.get("color") or "").strip()
-
-    if (
-        _known_match_value(lost_color)
-        and _known_match_value(found_color)
-    ):
-        available = True
-
-        family_a = _color_family(lost_color)
-        family_b = _color_family(found_color)
-
-        if (
-            (family_a and family_a == family_b)
-            or similarity(lost_color, found_color) >= 0.8
-        ):
-            earned += 10
-            reasons.append("颜色相近")
-        else:
-            reasons.append("颜色不一致")
-
-    lost_location = str(lost.get("location") or "").strip()
-    found_location = str(found.get("location") or "").strip()
-
-    if (
-        _known_match_value(lost_location)
-        and _known_match_value(found_location)
-    ):
-        available = True
-
-        if similarity(lost_location, found_location) >= 0.2:
-            earned += 15
-            reasons.append("地点相近")
-        else:
-            reasons.append("地点文字差异")
-
-    if not available:
-        return None, reasons
-
-    return round(earned / 60.0 * 100.0, 4), reasons
-
-
-def _ai_conflict_penalties(lost, found):
-    penalty = 0.0
-    reasons = []
-
-    lost_type = infer_item_type(lost)
-    found_type = infer_item_type(found)
-
-    if lost_type and found_type and lost_type != found_type:
-        penalty += 30
-        reasons.append(
-            f"具体类型冲突 -30 ({lost_type} / {found_type})"
-        )
-
-    lost_brand = infer_brand(lost)
-    found_brand = infer_brand(found)
-
-    if lost_brand and found_brand and lost_brand != found_brand:
-        penalty += 10
-        reasons.append(
-            f"品牌冲突 -10 ({lost_brand} / {found_brand})"
-        )
-
-    lost_family = _color_family(lost.get("color"))
-    found_family = _color_family(found.get("color"))
-
-    if (
-        lost_family
-        and found_family
-        and lost_family != found_family
-    ):
-        penalty += 8
-        reasons.append("明确颜色冲突 -8")
-
-    return penalty, reasons
-
-
-def _ai_item_payload(item, kind):
-    return {
-        "id": str(item.get("id") or ""),
-        "item_name": item.get("item_name") or "",
-        "category": item.get("category") or "",
-        "item_type": infer_item_type(item),
-        "brand": infer_brand(item),
-        "color": item.get("color") or "",
-        "description": item.get("description") or "",
-        "location": item.get("location") or "",
-        "event_date": item.get("event_date") or "",
-        "image_url": item.get("image_url") or "",
-        "detail_url": url_for(
-            "detail",
-            kind=kind,
-            item_id=item.get("id"),
-        ),
-    }
-
-
-@app.route("/api/ai-match/<lost_id>")
-def ai_match_candidates(lost_id):
-    """返回候选招领记录，由浏览器执行 AI 特征提取。"""
-    if not check_supabase_config():
-        return jsonify({
-            "error": "Supabase configuration is missing."
-        }), 503
-
-    lost = get_item_by_id("lost_items", lost_id)
-
-    if not lost or lost.get("status") == "已找回":
-        return jsonify({
-            "error": "Lost item was not found or is already resolved."
-        }), 404
-
-    found_items = sb_select(
-        "found_items",
-        {"order": "id.desc"},
+    return redirect(
+        url_for("detail", kind=kind, item_id=item_id)
     )
 
-    found_items = [
-        item for item in found_items
-        if item.get("status") != "已认领"
-    ]
-
-    scored = []
-
-    for found in found_items:
-        rule_score, rule_reasons = calc_match_score(lost, found)
-        attribute_score, attribute_reasons = _ai_attribute_score(
-            lost,
-            found,
-        )
-        penalty, penalty_reasons = _ai_conflict_penalties(lost, found)
-
-        payload = _ai_item_payload(found, "found")
-
-        payload.update({
-            "rule_score": rule_score,
-            "rule_reasons": rule_reasons,
-            "attribute_score": attribute_score,
-            "attribute_reasons": attribute_reasons,
-            "conflict_penalty": penalty,
-            "penalty_reasons": penalty_reasons,
-        })
-
-        scored.append(payload)
-
-    scored.sort(
-        key=lambda item: (
-            -item["rule_score"],
-            str(item["id"]),
-        )
-    )
-
-    total = len(scored)
-
-    return jsonify({
-        "lost": _ai_item_payload(lost, "lost"),
-        "candidates": scored[:AI_CANDIDATE_LIMIT],
-        "candidate_total": total,
-        "candidate_limit": AI_CANDIDATE_LIMIT,
-        "truncated": total > AI_CANDIDATE_LIMIT,
-    })
-
 
 # ============================================================
-# 正式匹配页面
+# 10. 正式匹配页面
 # ============================================================
 
 @app.route("/match")
@@ -1470,7 +1605,11 @@ def match_page():
     min_score_raw = request.args.get("min_score", "").strip()
 
     try:
-        min_score = int(min_score_raw) if min_score_raw else 35
+        min_score = (
+            int(min_score_raw)
+            if min_score_raw
+            else 35
+        )
     except ValueError:
         min_score = 35
 
@@ -1531,8 +1670,6 @@ def match_page():
             reverse=True,
         )
 
-        # 即使规则分数没有达到阈值，只要有可用招领记录，
-        # 仍然展示该失物，允许用户使用 AI 按钮重新排序。
         if candidates or found_items:
             results.append({
                 "lost": lost,
@@ -1564,7 +1701,7 @@ def match_page():
 
 
 # ============================================================
-# 管理码查询
+# 11. 管理码查询
 # ============================================================
 
 @app.route("/manage", methods=["GET", "POST"])
@@ -1575,6 +1712,7 @@ def manage_lookup():
     if request.method == "POST":
         kind = request.form.get("kind", "").strip()
         item_id = request.form.get("item_id", "").strip()
+
         manage_code = request.form.get(
             "manage_code",
             "",
@@ -1622,16 +1760,21 @@ def manage_lookup():
     )
 
 
-@app.route("/manage/action/<kind>/<int:item_id>", methods=["POST"])
+@app.route(
+    "/manage/action/<kind>/<int:item_id>",
+    methods=["POST"],
+)
 def manage_action(kind, item_id):
     if kind not in {"lost", "found"}:
         return redirect(url_for("manage_lookup"))
 
     action = request.form.get("action", "").strip()
+
     manage_code = request.form.get(
         "manage_code",
         "",
     ).strip().upper()
+
     new_status = request.form.get("status", "").strip()
 
     table = get_table_name(kind)
@@ -1647,8 +1790,13 @@ def manage_action(kind, item_id):
         return redirect(url_for("manage_lookup"))
 
     if action == "status":
-        sb_update(table, item_id, {"status": new_status})
+        sb_update(
+            table,
+            item_id,
+            {"status": new_status},
+        )
         flash("状态修改成功。", "success")
+
         return redirect(
             url_for("detail", kind=kind, item_id=item_id)
         )
@@ -1658,7 +1806,7 @@ def manage_action(kind, item_id):
 
 
 # ============================================================
-# 管理员登录与后台
+# 12. 管理员登录与后台
 # ============================================================
 
 @app.route("/admin/login", methods=["GET", "POST"])
@@ -1738,7 +1886,10 @@ def admin():
     )
 
 
-@app.route("/status/<kind>/<int:item_id>", methods=["POST"])
+@app.route(
+    "/status/<kind>/<int:item_id>",
+    methods=["POST"],
+)
 def update_status(kind, item_id):
     if not require_admin():
         return redirect(url_for("admin_login"))
@@ -1749,13 +1900,20 @@ def update_status(kind, item_id):
     new_status = request.form.get("status", "").strip()
     table = get_table_name(kind)
 
-    sb_update(table, item_id, {"status": new_status})
+    sb_update(
+        table,
+        item_id,
+        {"status": new_status},
+    )
 
     flash("状态更新成功。", "success")
     return redirect(url_for("admin", tab=kind))
 
 
-@app.route("/delete/<kind>/<int:item_id>", methods=["POST"])
+@app.route(
+    "/delete/<kind>/<int:item_id>",
+    methods=["POST"],
+)
 def delete_item(kind, item_id):
     if not require_admin():
         return redirect(url_for("admin_login"))
@@ -1770,7 +1928,10 @@ def delete_item(kind, item_id):
     return redirect(url_for("admin", tab=kind))
 
 
-@app.route("/admin/comment/delete/<int:comment_id>", methods=["POST"])
+@app.route(
+    "/admin/comment/delete/<int:comment_id>",
+    methods=["POST"],
+)
 def delete_comment(comment_id):
     if not require_admin():
         return redirect(url_for("admin_login"))
@@ -1782,7 +1943,7 @@ def delete_comment(comment_id):
 
 
 # ============================================================
-# 启动
+# 13. 启动 Flask
 # ============================================================
 
 if __name__ == "__main__":

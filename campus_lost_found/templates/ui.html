@@ -1,0 +1,37 @@
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="{{ {
+'search':'M21 21l-5-5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
+'pin':'M19.5 10c0 5.2-7.5 12-7.5 12S4.5 15.2 4.5 10a7.5 7.5 0 1 1 15 0 M14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+'bag':'M3 8h18l-1 13H4L3 8ZM8 10V6a4 4 0 1 1 8 0v4 M9 14q3 3 6 0',
+'plus':'M12 5v14M5 12h14','arrow':'M4 12h16m-6-6 6 6-6 6','chev':'M9 5l7 7-7 7','close':'M5 5l14 14M19 5 5 19',
+'ai':'M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9ZM18 2v6m-3-3h6M20 17v4m-2-2h4',
+'user':'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0',
+'home':'M3 10l9-8 9 8v11h-6v-7H9v7H3z','calendar':'M3 6h18v15H3zM7 3v5m10-5v5M3 11h18',
+'photo':'M3 6h5l2-3h4l2 3h5v14H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+'box':'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M8 4.5l9 5',
+'scan':'M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5M2 12h20M8 9V7h8v2M8 15v2h8v-2',
+'filter':'M3 7h5m4 0h9M3 17h9m4 0h5M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M16 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+'grid':'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+'list':'M3 6h2m4 0h12M3 12h2m4 0h12M3 18h2m4 0h12',
+'copy':'M9 9h12v12H9zM5 15H3V3h12v2','up':'M5 12l7-7 7 7m-7-7v15'
+}[name] }}"/></svg>
+{%- endmacro %}
+{% macro photo(item) -%}
+<div class="photo">{{ icon('box') }}{% if item.image_url %}<img src="{{ item.image_url }}" alt="{{ item.item_name }}" loading="lazy" decoding="async">{% endif %}</div>
+{%- endmacro %}
+{% macro card(item,kind) %}
+<a class="item {{kind}}" href="{{url_for('detail',kind=kind,item_id=item.id)}}">
+<div class="cover">{{ photo(item) }}<span class="tag {{'closed' if item.status in ['已找回','已认领']}}">{{'寻物' if kind=='lost' else '招领'}} · {{item.status or '未标注'}}</span></div>
+<div class="copy"><h3>{{item.item_name}}</h3><div class="info">{{icon('pin')}}<span>{{item.location or '地点待确认'}}</span></div>
+<div class="info">{{icon('calendar')}}{{item.event_date or '日期待确认'}}<small>{{item.category}}</small></div>
+<p>{{item.description or '暂无补充描述'}}</p></div></a>
+{% endmacro %}
+{% macro pages(p) %}
+{% if p.pages>1 %}<nav class="pages" aria-label="翻页">
+{% if p.page>1 %}<a rel="prev" href="{{p.prev}}">上一页</a>{% endif %}
+<span>第 {{p.page}} / {{p.pages}} 页</span>{% if p.page<p.pages %}<a rel="next" href="{{p.next}}">下一页</a>{% endif %}</nav>{% endif %}
+{% endmacro %}
+{% macro filters() %}
+<label class="toggle"><input type="checkbox" name="real" value="1" {% if request.args.get('real')=='1' %}checked{% endif %}>隐藏模拟信息</label>
+{% endmacro %}
+{% macro views() %}<div class="views"><button type="button" data-layout="grid" aria-label="网格视图">{{icon('grid')}}</button><button type="button" data-layout="list" aria-label="列表视图">{{icon('list')}}</button></div>{% endmacro %}

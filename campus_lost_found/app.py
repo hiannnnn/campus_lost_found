@@ -1213,7 +1213,7 @@ def ai_match_candidates(lost_id):
 
     found_items = [
         item for item in found_items
-        if item.get("status") != "已认领"
+        if item.get("status") != "已认领" and visible_record(item)
     ]
 
     scored = []
@@ -1279,18 +1279,46 @@ def ai_test():
     return render_template("ai-test.html")
 
 
+def visible_record(item):
+    return request.args.get("real") != "1" or not (
+        str(item.get("location") or "").startswith("模拟·")
+        or "/items/pods-cn-" in str(item.get("image_url") or "")
+    )
+
+
+def paginate(records, size):
+    pages = max(1, (len(records) + size - 1) // size)
+    page = min(pages, max(1, request.args.get("page", 1, type=int)))
+    def link(number):
+        from urllib.parse import urlencode
+        return request.path + "?" + urlencode(dict(request.args, page=number))
+    start = (page - 1) * size
+    return records[start:start + size], dict(
+        total=len(records), pages=pages, page=page, prev=link(page-1), next=link(page+1)
+    )
+
+
 @app.route("/")
 def index():
+    fields = "id,item_name,status,location,category,event_date,created_at,image_url,description"
     lost_items = sb_select(
         "lost_items",
-        {"order": "id.desc"},
+        {"order": "id.desc", "select": fields},
     )
 
     found_items = sb_select(
         "found_items",
-        {"order": "id.desc"},
+        {"order": "id.desc", "select": fields},
     )
 
+    feed = request.args.get("feed", "all")
+    if feed not in ("lost", "found", "all"):
+        feed = "all"
+    lost_items = list(filter(visible_record, lost_items))
+    found_items = list(filter(visible_record, found_items))
+    recent = [(kind, row) for kind, rows in (("lost", lost_items), ("found", found_items))
+              if feed in (kind, "all") for row in rows[:12]]
+    recent.sort(key=lambda pair: pair[1].get("created_at") or "", reverse=True)
     return render_template(
         "index.html",
         lost_total=len(lost_items),
@@ -1303,8 +1331,7 @@ def index():
             item for item in found_items
             if item.get("status") == "待认领"
         ]),
-        recent_lost=lost_items[:5],
-        recent_found=found_items[:5],
+        recent=recent[:12], feed=feed, real=int(request.args.get("real") == "1"),
     )
 
 
@@ -1461,21 +1488,21 @@ def list_items(kind):
 
     items = sb_select(
         table,
-        {"order": "id.desc"},
+        {"order": "id.desc", "select": "id,item_name,status,location,category,event_date,image_url,description,color"},
     )
 
+    start, end = request.args.get("start"), request.args.get("end")
+    items = [item for item in items if visible_record(item)
+             and (not start or (item.get("event_date") or "") >= start)
+             and (not end or (item.get("event_date") or "9999") <= end)]
     if keyword:
-        keyword_lower = keyword.lower()
-
-        items = [
-            item for item in items
-            if keyword_lower in (
-                item.get("item_name") or ""
-            ).lower()
-            or keyword_lower in (
-                item.get("description") or ""
-            ).lower()
-        ]
+        terms = keyword.casefold().split()
+        def matches(item):
+            text = " ".join(str(item.get(field) or "") for field in
+                            ("item_name", "description", "location", "color", "category")).casefold()
+            return all(term in text or (term == "水杯" and any(
+                part in text for part in ("杯", "水壶", "水瓶"))) for term in terms)
+        items = list(filter(matches, items))
 
     if category:
         items = [
@@ -1509,8 +1536,9 @@ def list_items(kind):
         "其他",
     ]
 
+    items, pager = paginate(items, 24)
     return render_template(
-        "list.html",
+        "list.html", pager=pager,
         kind=kind,
         items=items,
         keyword=keyword,
@@ -1633,9 +1661,12 @@ def match_page():
         if item.get("status") != "已认领"
     ]
 
-    results = []
-
+    selected_id = request.args.get("lost_id", type=int)
+    found_items = list(filter(visible_record, found_items))
+    eligible = []
     for lost in lost_items:
+        if not visible_record(lost) or (selected_id and lost.get("id") != selected_id):
+            continue
         if keyword:
             text = (
                 f"{lost.get('item_name') or ''} "
@@ -1649,6 +1680,11 @@ def match_page():
         if category and lost.get("category") != category:
             continue
 
+        eligible.append(lost)
+
+    current, pager = paginate(eligible if found_items else [], 8)
+    results = []
+    for lost in current:
         candidates = []
 
         for found in found_items:
@@ -1677,6 +1713,7 @@ def match_page():
                 "ai_match_url": url_for(
                     "ai_match_candidates",
                     lost_id=lost.get("id"),
+                    real=1 if request.args.get("real") == "1" else None,
                 ),
             })
 
@@ -1691,7 +1728,7 @@ def match_page():
     ]
 
     return render_template(
-        "match.html",
+        "match.html", pager=pager, selected_id=selected_id,
         results=results,
         keyword=keyword,
         category=category,

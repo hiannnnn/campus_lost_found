@@ -1,92 +1,47 @@
 {% extends "base.html" %}
-
+{% from 'ui.html' import photo,pages,filters with context %}
 {% block title %}智能匹配{% endblock %}
-
 {% block content %}
-
-<style>
-.ai-match-actions { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.ai-match-status { display: block; margin-top: 8px; color: #64748b; font-size: 13px; line-height: 1.6; }
-.ai-results { margin-top: 16px; padding: 14px; border: 1px solid #cbd5e1; border-radius: 12px; background: #f8fafc; }
-.ai-results.hidden { display: none; }
-.ai-results h4 { margin: 0 0 8px; }
-.ai-result-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
-.ai-result-card { min-width: 0; padding: 12px; background: #fff; border: 1px solid #dbe3ed; border-radius: 10px; overflow-wrap: anywhere; }
-.ai-result-card img { width: 100%; height: 150px; object-fit: contain; background: #f1f5f9; border-radius: 8px; margin-bottom: 8px; }
-.ai-result-score { font-size: 20px; font-weight: 700; margin: 8px 0; color: #1d4ed8; }
-.ai-result-meta { color: #475569; font-size: 13px; line-height: 1.65; }
-.ai-match-note { margin: 12px 0; color: #64748b; font-size: 13px; line-height: 1.6; }
-@media (max-width: 650px) { .ai-result-list { grid-template-columns: 1fr; } }
-</style>
-
-<div class="panel">
-    <div class="panel-header">
-        <h2>智能匹配结果</h2>
-    </div>
-
-    <form method="get" class="search-bar">
-        <input type="text" name="keyword" value="{{ keyword }}" placeholder="关键词：物品名称 / 描述 / 地点">
-
-        <select name="category">
-            <option value="">全部类别</option>
-            {% for c in all_categories %}
-            <option value="{{ c }}" {% if category == c %}selected{% endif %}>{{ c }}</option>
-            {% endfor %}
-        </select>
-
-        <select name="min_score">
-            <option value="35" {% if min_score == 35 %}selected{% endif %}>最低分数 35</option>
-            <option value="50" {% if min_score == 50 %}selected{% endif %}>最低分数 50</option>
-            <option value="70" {% if min_score == 70 %}selected{% endif %}>最低分数 70</option>
-        </select>
-
-        <button class="btn btn-primary" type="submit">筛选匹配</button>
-    </form>
-
-    {% if results %}
-        {% for row in results %}
-        <div class="match-block">
-            <div class="match-lost">
-                <h3>待匹配失物：{{ row.lost.item_name }}</h3>
-                <p>类别：{{ row.lost.category }}</p>
-                <p>地点：{{ row.lost.location }}</p>
-                <p>日期：{{ row.lost.event_date }}</p>
-                <p>描述：{{ row.lost.description or "暂无" }}</p>
-                <a class="btn btn-secondary btn-small mt-12" href="{{ url_for('detail', kind='lost', item_id=row.lost.id) }}">查看失物详情</a>
-                <div class="ai-match-actions">
-                    <button type="button" class="btn btn-primary btn-small ai-match-button"
-                            data-api-url="{{ row.ai_match_url }}"
-                            data-results-id="ai-results-{{ row.lost.id }}">
-                        AI &#x591a;&#x6a21;&#x6001;&#x5339;&#x914d;
-                    </button>
-                </div>
-                <span class="ai-match-status" aria-live="polite">
-                    &#x9996;&#x6b21;&#x70b9;&#x51fb;&#x4f1a;&#x5728;&#x6d4f;&#x89c8;&#x5668;&#x4e2d;&#x4e0b;&#x8f7d;&#x6a21;&#x578b;&#x6587;&#x4ef6;&#xff0c;&#x8bf7;&#x8010;&#x5fc3;&#x7b49;&#x5f85;&#x3002;
-                </span>
-            </div>
-
-            <div class="match-right">
-                {% for candidate in row.candidates %}
-                <div class="match-card">
-                    <div class="match-score">匹配分数：{{ candidate.score }}</div>
-                    <div><strong>{{ candidate.found.item_name }}</strong></div>
-                    <div>地点：{{ candidate.found.location }}</div>
-                    <div>日期：{{ candidate.found.event_date }}</div>
-                    <div>原因：{{ candidate.reasons }}</div>
-                    <div>联系人：{{ candidate.found.contact }}</div>
-                    <a class="btn btn-primary btn-small mt-12" href="{{ url_for('detail', kind='found', item_id=candidate.found.id) }}">查看招领详情</a>
-                </div>
-                {% endfor %}
-                {% if not row.candidates %}
-                <div class="empty-box">&#x5f53;&#x524d;&#x89c4;&#x5219;&#x9608;&#x503c;&#x4e0b;&#x6682;&#x65e0;&#x5019;&#x9009;&#x3002;&#x53ef;&#x70b9;&#x51fb;&#x5de6;&#x4fa7;&#x6309;&#x94ae;&#x5c1d;&#x8bd5; AI &#x91cd;&#x6392;&#x66f4;&#x591a;&#x5019;&#x9009;&#x3002;</div>
-                {% endif %}
-                <div class="ai-results hidden" id="ai-results-{{ row.lost.id }}" aria-live="polite"></div>
-            </div>
-        </div>
-        {% endfor %}
-    {% else %}
-        <div class="empty-box">暂无符合条件的匹配结果。</div>
-    {% endif %}
-</div>
-<script type="module" src="{{ url_for('static', filename='js/ai-match.js') }}"></script>
+<div class="page-heading"><div><h1>{{icon('ai')}} 智能匹配</h1><p>先按名称、类别等信息筛选，再用 AI 比对照片和文字。分数只用于排序。</p></div></div>
+<form class="panel filter-form">
+<div class="fields match-fields">
+<label class="field-search">{{icon('search')}}<input name="keyword" type="search" value="{{keyword}}" placeholder="查找失物名称、描述或地点" aria-label="搜索失物"></label>
+<select name="category" aria-label="物品类别"><option value="">全部类别</option>{% for c in all_categories %}<option {% if category==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select>
+<select name="min_score" aria-label="最低规则分数">{% for score in [35,50,70] %}<option value="{{score}}" {% if score==min_score %}selected{% endif %}>规则分 ≥ {{score}}</option>{% endfor %}</select>
+<button class="btn btn-primary">{{icon('filter')}}筛选匹配</button></div>
+<div class="filter-foot">{% if selected_id %}<input type="hidden" name="lost_id" value="{{selected_id}}"><b>失物 #{{selected_id}}</b>{% endif %}{{filters()}}<a href="{{match}}">查看全部失物</a></div></form>
+{% for row in results %}{% set obj=row.lost %}
+<article class="panel comparison">
+<div class="match-lost"><a href="{{url_for('detail',kind='lost',item_id=obj.id)}}">{{photo(obj)}}</a>
+<div><small>待匹配失物 · #{{obj.id}}</small><h2><a href="{{url_for('detail',kind='lost',item_id=obj.id)}}">{{obj.item_name}} {{icon('chev')}}</a></h2>
+<div class="info">{{obj.category}} · {{obj.location}} · {{obj.event_date}}</div><p>{{obj.description or '暂无描述'}}</p></div>
+<div class="ai-match-actions"><button type="button" class="btn ai-match-button" data-api-url="{{row.ai_match_url}}" data-results-id="ai-results-{{obj.id}}">{{icon('ai')}}AI 多模态匹配</button>
+<span class="ai-match-status" aria-live="polite">首次使用需下载模型，建议使用 Wi-Fi。</span></div></div>
+<div class="ai-results hidden" id="ai-results-{{obj.id}}" aria-live="polite"></div>
+<div class="candidates">{% for c in row.candidates %}{% set f=c.found %}
+<a class="candidate" href="{{url_for('detail',kind='found',item_id=f.id)}}">{{photo(f)}}<div><b>{{f.item_name}}</b><div class="score">规则分 {{c.score}}</div><small>{{f.location}} · {{f.event_date}}</small><p>{{c.reasons}}</p></div></a>
+{% else %}<p>当前分数下暂无候选。可降低分数或尝试 AI 匹配。</p>{% endfor %}</div>
+</article>{% else %}<div class="empty-box">暂无符合条件的失物或招领信息。<a href="{{match}}">清除筛选</a></div>{% endfor %}
+{{pages(pager)}}
+<script type="module">
+const buttons = document.querySelectorAll('.ai-match-button');
+async function startAI(event) {
+    const button = event.currentTarget;
+    const notice = button.closest('.match-lost').querySelector('.ai-match-status');
+    buttons.forEach(b => b.disabled = true);
+    notice.textContent = '正在加载 AI 组件…';
+    try {
+        await import({{url_for('static',filename='js/ai-match.js')|tojson}});
+        buttons.forEach(b => {
+            b.removeEventListener('click',startAI);
+            b.disabled = false;
+        });
+        button.click();
+    } catch {
+        buttons.forEach(b => b.disabled = false);
+        notice.textContent = 'AI 组件暂时无法加载，请检查网络并刷新。仍可查看下方规则匹配结果。';
+    }
+}
+buttons.forEach(b => b.addEventListener('click',startAI));
+</script>
 {% endblock %}

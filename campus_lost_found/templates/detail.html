@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}详情{% endblock %}
+{% block title %}{{item.item_name}}{% endblock %}
 
 {% block content %}
 <div class="panel detail-panel">
     <div class="detail-layout">
         <div class="detail-image-box">
             {% if item.image_url %}
-                <img class="detail-image" src="{{ item.image_url }}" alt="物品图片" loading="lazy" decoding="async">
+                <button data-zoom aria-label="放大照片"><img class="detail-image" src="{{ item.image_url }}" alt="{{item.item_name}}"></button>
+                <dialog id="viewer"><img src="{{item.image_url}}" alt="{{item.item_name}}"><button aria-label="关闭大图">{{icon('close')}}</button></dialog>
             {% else %}
                 <div class="no-image">暂无图片</div>
             {% endif %}
@@ -29,30 +30,26 @@
                 <div><strong>日期：</strong>{{ item.event_date }}</div>
 
                 <div class="full"><strong>地点：</strong>{{ item.location }}</div>
-                <div class="full"><strong>联系方式：</strong>{{ item.contact }}</div>
+                <div class="full"><strong>联系方式：</strong>{{ item.contact or "未填写" }}</div>
                 <div class="full"><strong>描述：</strong>{{ item.description or "暂无详细描述" }}</div>
             </div>
 
+            {% if show_code %}
             <div class="detail-manage-box">
                 <h3>发布者管理信息</h3>
                 <p><strong>信息ID：</strong>{{ item.id }}</p>
 
-                {% if show_code %}
                     <p><strong>管理码：</strong>{{ item.manage_code }}</p>
                     <p class="help-text">
                         请立即截图保存。以后可在“我的信息管理”页面中，通过 信息ID + 管理码 修改状态或删除信息。
                     </p>
-                {% else %}
-                    <p><strong>管理码：</strong>******</p>
-                    <p class="help-text">
-                        管理码仅在发布成功后的页面中显示一次。若你是发布者，请使用自己保存的管理码进入“我的信息管理”页面进行操作。
-                    </p>
-                {% endif %}
             </div>
+            {% endif %}
 
             <div class="hero-actions mt-12">
-                <a class="btn btn-secondary" href="{{ url_for('list_items', kind=kind) }}">返回列表</a>
-                <a class="btn btn-secondary" href="{{ url_for('manage_lookup') }}">我的信息管理</a>
+                {% if kind=='lost' and item.status!='已找回' %}<a class="btn btn-primary" href="{{url_for('match_page',lost_id=item.id)}}">{{icon('ai')}}查看智能匹配</a>{% endif %}
+                <a class="btn btn-secondary" href="{{ url_for('list_items', kind=kind) }}">返回大厅</a>
+                <a href="{{url_for('manage_lookup',kind=kind,item_id=item.id)}}">管理此信息</a>
             </div>
         </div>
     </div>

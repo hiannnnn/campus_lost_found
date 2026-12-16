@@ -5,9 +5,11 @@
 {% block content %}
 <div class="panel form-panel">
     <div class="panel-header">
-        <h2>我的信息管理</h2>
+        <h2>{{icon('user')}} 我的发布</h2>
     </div>
 
+    <p class="help-text">输入发布时保存的信息 ID 和管理码，可修改状态或删除记录。</p>
+    {% set kind=kind or request.args.get('kind') %}
     <form method="post" class="form-grid">
         <div class="form-item">
             <label>信息类型</label>
@@ -20,7 +22,7 @@
 
         <div class="form-item">
             <label>信息ID</label>
-            <input type="number" name="item_id" placeholder="请输入信息ID" required>
+            <input type="number" name="item_id" value="{{request.args.get('item_id','')}}" placeholder="请输入信息 ID" required>
         </div>
 
         <div class="form-item full">

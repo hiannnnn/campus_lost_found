@@ -1,221 +1,26 @@
-
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>{% block title %}校园失物招领平台{% endblock %}</title>
-
-    <meta name="description" content="校园失物招领平台，帮助用户发布失物、寻找招领信息，并通过智能匹配快速找回物品。">
-
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-
-    <style>
-        /* ==========================
-           通用平台品牌标识
-           ========================== */
-
-        .brand {
-            display: inline-flex;
-            align-items: center;
-            gap: 12px;
-            text-decoration: none;
-            flex-shrink: 0;
-        }
-
-        .brand-mark {
-            width: 48px;
-            height: 48px;
-            flex-shrink: 0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 15px;
-            color: #ffffff;
-            background: linear-gradient(145deg, #d4b16a, #98702f);
-            box-shadow: 0 5px 16px rgba(153, 112, 47, 0.22);
-        }
-
-        .brand-mark svg {
-            display: block;
-            width: 29px;
-            height: 29px;
-        }
-
-        .brand-text {
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            gap: 3px;
-        }
-
-        .brand-title {
-            color: #ffffff;
-            font-size: 21px;
-            line-height: 1.3;
-            font-weight: 700;
-            letter-spacing: 1px;
-        }
-
-        .brand-subtitle {
-            color: rgba(255, 255, 255, 0.72);
-            font-size: 11px;
-            line-height: 1.4;
-            letter-spacing: 1.2px;
-            text-transform: uppercase;
-        }
-
-        /* 小屏幕适配 */
-        @media (max-width: 600px) {
-            .brand {
-                gap: 8px;
-            }
-
-            .brand-mark {
-                width: 40px;
-                height: 40px;
-                border-radius: 12px;
-            }
-
-            .brand-mark svg {
-                width: 25px;
-                height: 25px;
-            }
-
-            .brand-title {
-                font-size: 17px;
-                letter-spacing: 0;
-            }
-
-            .brand-subtitle {
-                font-size: 9px;
-                letter-spacing: 0.7px;
-            }
-        }
-
-        /* ==========================
-           消息提示
-           ========================== */
-
-        .flash {
-            padding: 10px;
-            margin: 10px 0;
-            background-color: #f8d7da;
-            color: #721c24;
-            border-radius: 5px;
-            transition: opacity 2s ease-out;
-        }
-
-        .flash-info {
-            background-color: #cce5ff;
-            color: #004085;
-        }
-
-        .flash-success {
-            background-color: #d4edda;
-            color: #155724;
-        }
-
-        .flash-warning {
-            background-color: #fff3cd;
-            color: #856404;
-        }
-
-        .flash-danger {
-            background-color: #f8d7da;
-            color: #721c24;
-        }
-
-        .flash.hide {
-            opacity: 0;
-            pointer-events: none;
-        }
-    </style>
-</head>
-
-<body>
-
-<header class="site-header">
-    <div class="header-inner">
-
-        <!-- 通用平台品牌，不再使用学校校徽或学校名称 -->
-        <a class="brand" href="{{ url_for('index') }}" aria-label="校园失物招领首页">
-
-            <span class="brand-mark" aria-hidden="true">
-                <svg
-                    viewBox="0 0 48 48"
-                    fill="none"
-                    xmlns="http://www.w3.org/2000/svg"
-                >
-                    <path
-                        d="M24 43C24 43 9 28.7 9 18.5C9 10.2 15.7 4 24 4C32.3 4 39 10.2 39 18.5C39 28.7 24 43 24 43Z"
-                        stroke="currentColor"
-                        stroke-width="3"
-                        stroke-linejoin="round"
-                    />
-                    <circle
-                        cx="24"
-                        cy="18"
-                        r="7"
-                        stroke="currentColor"
-                        stroke-width="3"
-                    />
-                    <path
-                        d="M20.5 18H27.5M24 14.5V21.5"
-                        stroke="currentColor"
-                        stroke-width="2.5"
-                        stroke-linecap="round"
-                    />
-                </svg>
-            </span>
-
-            <span class="brand-text">
-                <span class="brand-title">校园失物招领</span>
-                <span class="brand-subtitle">CAMPUS LOST &amp; FOUND</span>
-            </span>
-
-        </a>
-
-        <nav class="nav">
-            <a href="{{ url_for('index') }}">首页</a>
-            <a href="{{ url_for('publish', kind='lost') }}">发布失物</a>
-            <a href="{{ url_for('publish', kind='found') }}">发布招领</a>
-            <a href="{{ url_for('list_items', kind='lost') }}">失物大厅</a>
-            <a href="{{ url_for('list_items', kind='found') }}">招领大厅</a>
-            <a href="{{ url_for('match_page') }}">智能匹配</a>
-            <a href="{{ url_for('manage_lookup') }}">信息管理</a>
-            <a href="{{ url_for('admin') }}">后台管理</a>
-        </nav>
-
-    </div>
-</header>
-
-{% with messages = get_flashed_messages(with_categories=true) %}
-    {% if messages %}
-        <div class="flash-wrap">
-            {% for category, message in messages %}
-                <div class="flash {{ category }} {{ 'flash-' + category }}">
-                    {{ message }}
-                </div>
-            {% endfor %}
-        </div>
-    {% endif %}
-{% endwith %}
-
-<main>
-    {% block content %}{% endblock %}
-</main>
-
-<script>
-    const flashMessages = document.querySelectorAll('.flash');
-
-    flashMessages.forEach(function (flash) {
-        setTimeout(function () {
-            flash.classList.add('hide');
-        }, 5000);
-    });
-</script>
-
-</body>
-</html>
+{% from 'ui.html' import icon with context %}
+<!doctype html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff">
+<title>{% block title %}校园失物招领{% endblock %} · 拾物有智</title>
+<link rel="stylesheet" href="{{url_for('static',filename='css/campus.css')}}">
+<script defer src="{{url_for('static',filename='js/campus.js')}}"></script></head><body>
+{% set page=request.endpoint %}
+{% set lost=url_for('list_items',kind='lost') %}{% set found=url_for('list_items',kind='found') %}
+{% set postlost=url_for('publish',kind='lost') %}{% set postfound=url_for('publish',kind='found') %}
+{% set match=url_for('match_page') %}{% set manage=url_for('manage_lookup') %}{% set home=url_for('index') %}
+{% set current= lost if page in ['list_items','detail'] and kind=='lost' else found if page in ['list_items','detail'] else request.path %}
+{% macro nav(link,title,ic='') %}<a href="{{link}}" {% if current==link %}aria-current="page"{% endif %}>{% if ic %}{{icon(ic)}}{% endif %}{{title}}</a>{% endmacro %}
+<header class="top"><div class="wrap bar">
+<a class="brand" href="{{home}}"><svg viewBox="0 0 44 44" aria-hidden="true"><defs><linearGradient id="mark" x2=".85" y2="1"><stop stop-color="#14bdeb"/><stop offset=".75" stop-color="#2453f4"/></linearGradient></defs><path fill="url(#mark)" d="M22 43C18 38 4 28 4 18a18 18 0 1 1 36 0c0 10-14 20-18 25Z"/><path fill="#fff" d="M22 6Q23 17 34 18 23 19 22 31 21 19 10 18 21 17 22 6Z"/></svg>拾物有智</a>
+<nav class="links">{{nav(home,'首页')}}{{nav(lost,'失物大厅')}}{{nav(found,'招领大厅')}}{{nav(match,'智能匹配','ai')}}</nav>
+<div class="tools">{{nav(manage,'我的发布','user')}}<button class="btn btn-primary" data-post>{{icon('plus')}}发布信息</button></div>
+</div></header>
+<main class="wrap">{% for category,message in get_flashed_messages(with_categories=true) %}<div role="status" class="flash {{category}}">{{message}}<button aria-label="关闭提示" data-dismiss>{{icon('close')}}</button></div>{% endfor %}
+{% block content %}{% endblock %}</main>
+<footer class="wrap"><span>拾物有智　·　校园失物招领平台</span><a href="{{url_for('admin')}}">后台管理</a></footer>
+<nav class="dock">{{nav(home,'首页','home')}}{{nav(lost,'失物','search')}}<button data-post><i>{{icon('plus')}}</i>发布</button>{{nav(found,'招领','bag')}}{{nav(match,'匹配','ai')}}</nav>
+<dialog id="posting"><div class="panel-header"><h2>发布信息</h2><button data-close aria-label="关闭">{{icon('close')}}</button></div>
+<a class="quick" href="{{postlost}}"><i>{{icon('search')}}</i><div>我丢了物品<small>发布寻物启事，描述遗失特征</small></div>{{icon('chev')}}</a>
+<a class="quick green" href="{{postfound}}"><i>{{icon('bag')}}</i><div>我捡到物品<small>发布招领信息，寻找失主</small></div>{{icon('chev')}}</a></dialog>
+<button class="backtop" aria-label="回到顶部" hidden>{{icon('up')}}</button>
+</body></html>

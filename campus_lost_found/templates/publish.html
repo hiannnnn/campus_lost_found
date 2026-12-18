@@ -1,21 +1,52 @@
 {% extends "base.html" %}
 {% block title %}发布{{'失物' if kind=='lost' else '招领'}}信息{% endblock %}
 {% block content %}
+<link rel="stylesheet" href="{{url_for('static',filename='css/publish-assist.css')}}">
+<script defer src="{{url_for('static',filename='js/publish-assist.js')}}"></script>
 {% set lostmode=kind=='lost' %}{% set action='丢失' if lostmode else '拾获' %}
 <div class="editor"><div class="page-heading"><h1>发布{{'寻物启事' if lostmode else '招领信息'}}</h1></div>
-<form class="panel" method="post" enctype="multipart/form-data">
+<form class="panel" method="post" enctype="multipart/form-data" id="post-form" data-assistant="{{url_for('ai_publish',kind=kind)}}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 <nav class="modes"><a href="{{postlost}}" {% if lostmode %}aria-current="page"{% endif %}>{{icon('search')}} 我丢了物品</a><a href="{{postfound}}" {% if not lostmode %}aria-current="page"{% endif %}>{{icon('bag')}} 我捡到物品</a></nav>
 <div class="editor-grid">
 <div><label class="upload">{{icon('photo')}}<b>添加物品照片</b><span>点击选图或拖放文件</span><small>JPG、PNG、GIF、WebP</small><img alt="上传预览" hidden><input name="image" type="file" aria-label="物品照片" accept=".png,.jpg,.jpeg,.gif,.webp"></label>
 <button type="button" class="remove" hidden>移除照片</button>
 <p class="help-text">建议拍清外观特征。请遮挡姓名、证件号码和二维码，保留部分细节用于认领核对。</p></div>
 <div class="form-grid">
-<label class="full">物品名称<input name="item_name" required placeholder="例如：深蓝色双肩包"></label>
+<section class="full draft" aria-labelledby="draft-title" hidden>
+  <div class="draft-head"><h2 id="draft-title">{{icon('ai')}} AI 智能填写</h2><span>可选</span></div>
+  <div class="draft-line">
+    <textarea rows="2" id="draft-note" maxlength="600" aria-label="用一句话描述物品、时间和地点" placeholder="可只传照片，或写下「昨天在图书馆{{'丢了' if lostmode else '捡到'}}一把蓝伞」"></textarea>
+    <button type="button" id="draft-fill" class="btn btn-primary">{{icon('ai')}} 生成建议</button>
+  </div>
+  <p class="draft-tip">点击生成会将所选照片的缩略图和这句话发给通义千问。请先遮挡隐私，建议经你确认后才会填入。</p>
+  <label class="draft-use" hidden><input id="draft-photo" type="checkbox" checked>同时识别所选照片</label>
+</section>
+<div id="draft-output" class="full" hidden>
+  <p id="draft-status" role="status" aria-live="polite" tabindex="-1"></p>
+  <div id="draft-preview" hidden>
+    <div id="draft-fields"></div>
+    <div class="draft-actions">
+      <button type="button" class="btn btn-primary btn-small" id="draft-apply">填入所选</button>
+      <button type="button" id="draft-discard">放弃建议</button>
+    </div>
+  </div>
+  <button type="button" id="draft-cancel" hidden>取消等待</button>
+  <button type="button" id="draft-undo" hidden>撤销这次填入</button>
+</div>
+<label class="full">物品名称<input name="item_name" required maxlength="80" placeholder="例如：深蓝色双肩包"></label>
 <label>物品类别<select name="category" required><option value="">请选择类别</option>{% for c in ['证件卡类','电子产品','书本文具','日用品','衣物配饰','钥匙门禁','其他'] %}<option>{{c}}</option>{% endfor %}</select></label>
-<label>颜色（选填）<input name="color" placeholder="主要颜色"></label>
+<label>颜色（选填）<input name="color" maxlength="30" placeholder="主要颜色"></label>
 <label>{{action}}日期<input type="date" name="event_date" required></label>
-<label>{{action}}地点<input name="location" required placeholder="例如：图书馆三楼"></label>
-<label class="full">特征描述（选填）<textarea name="description" rows="4" placeholder="描述品牌、材质、图案或磨损痕迹，方便对方核对。"></textarea></label>
+<label>{{action}}地点<input name="location" required maxlength="120" placeholder="例如：图书馆三楼"></label>
+<div class="full">
+  <div class="draft-head"><label for="post-description">特征描述（选填）</label>
+    <button type="button" id="draft-polish" hidden>{{icon('ai')}} AI 润色</button>
+  </div>
+  <textarea id="post-description" name="description" maxlength="1500" rows="4" placeholder="描述品牌、材质、图案或磨损痕迹，方便对方核对。"></textarea>
+  <small id="draft-polish-hint" hidden>润色只向通义千问发送这段描述。</small>
+</div>
+<p class="full" id="draft-risk" role="alert" hidden></p>
 <label class="full">联系方式<input name="contact" required placeholder="微信号或其他联系方式"><small>会在详情页公开，请谨慎填写。</small></label>
 <div class="full form-actions"><button class="btn btn-primary" type="submit">确认发布 {{icon('arrow')}}</button><a href="{{home}}">取消</a></div>
 <small class="full">发布成功后请保存信息 ID 和管理码，以便更新状态。</small>

@@ -2,16 +2,19 @@
 import os
 import secrets
 import hashlib
+import hmac
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from io import BytesIO
-from time import time
+from threading import Lock
+from time import sleep, time
 
 import requests
 
 from flask import (
     Flask,
+    abort,
     render_template,
     request,
     redirect,
@@ -23,8 +26,12 @@ from flask import (
     send_file,
 )
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
+from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.security import check_password_hash
 from werkzeug.utils import secure_filename
+
+from publish_assistant import publish_suggestions
 
 
 # ============================================================
@@ -32,13 +39,21 @@ from werkzeug.utils import secure_filename
 # ============================================================
 
 def load_local_env():
-    """读取项目根目录的 .env，不覆盖系统中已有的环境变量。"""
-    env_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        ".env",
+    """读取项目外部的 .env，不覆盖系统中已有的环境变量。
+
+    优先使用 LOST_FOUND_ENV_FILE，其次使用用户主目录下的
+    .campus_lost_found.env。密钥不随项目目录打包。
+    """
+    candidates = [
+        (os.environ.get("LOST_FOUND_ENV_FILE") or "").strip(),
+        os.path.join(os.path.expanduser("~"), ".campus_lost_found.env"),
+    ]
+    env_path = next(
+        (path for path in candidates if path and os.path.isfile(path)),
+        None,
     )
 
-    if not os.path.isfile(env_path):
+    if not env_path:
         return
 
     try:
@@ -70,7 +85,7 @@ def load_local_env():
                     os.environ[key] = value
 
     except OSError as exc:
-        print("读取 .env 文件失败：", exc)
+        print("读取环境配置文件失败：", exc)
 
 
 load_local_env()
@@ -87,8 +102,25 @@ SUPABASE_BUCKET = (
     os.environ.get("SUPABASE_BUCKET") or "uploads"
 ).strip()
 
-ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "admin")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "123456")
+ADMIN_USERNAME = (os.environ.get("ADMIN_USERNAME") or "").strip()
+ADMIN_PASSWORD = (os.environ.get("ADMIN_PASSWORD") or "").strip()
+ADMIN_PASSWORD_HASH = (os.environ.get("ADMIN_PASSWORD_HASH") or "").strip()
+
+SESSION_COOKIE_SECURE = (os.environ.get("SESSION_COOKIE_SECURE") or "").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+if not os.environ.get("SESSION_COOKIE_SECURE"):
+    SESSION_COOKIE_SECURE = bool(
+        os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID")
+    )
+
+SECRET_KEY = (os.environ.get("SECRET_KEY") or "").strip()
+if not SECRET_KEY:
+    if os.environ.get("PORT") or os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"):
+        raise RuntimeError(
+            "SECRET_KEY 未配置：请在部署环境变量中设置强随机 SECRET_KEY。"
+        )
+    SECRET_KEY = secrets.token_hex(32)
 
 ALLOWED_EXTENSIONS = {
     "png", "jpg", "jpeg", "gif", "webp"
@@ -96,12 +128,177 @@ ALLOWED_EXTENSIONS = {
 
 app = Flask(__name__)
 
-app.config["SECRET_KEY"] = os.environ.get(
-    "SECRET_KEY",
-    "campus-lost-found-secret-key",
+app.config.update(
+    SECRET_KEY=SECRET_KEY,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=SESSION_COOKIE_SECURE,
+    PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+    MAX_CONTENT_LENGTH=10 * 1024 * 1024,
+)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+
+Image.MAX_IMAGE_PIXELS = 20_000_000
+
+CATEGORIES = [
+    "证件卡类",
+    "电子产品",
+    "书本文具",
+    "日用品",
+    "衣物配饰",
+    "钥匙门禁",
+    "其他",
+]
+
+LOST_STATUSES = {"未找回", "匹配中", "已找回"}
+FOUND_STATUSES = {"待认领", "匹配中", "已认领"}
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' blob: 'unsafe-inline' 'wasm-unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net; "
+    "worker-src 'self' blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' data: blob: https://*.supabase.co https://unpkg.com https://cdn.jsdelivr.net https://hf-mirror.com; "
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 )
 
 last_submit_time = {}
+_rate_buckets = {}
+_login_failures = {}
+_rate_lock = Lock()
+
+
+def rate_limit(key, limit, window):
+    """内存滑动窗口限流；返回 False 表示已超限。"""
+    current = time()
+
+    with _rate_lock:
+        bucket = _rate_buckets.setdefault(key, [])
+        bucket[:] = [stamp for stamp in bucket if current - stamp < window]
+
+        if len(bucket) >= limit:
+            return False
+
+        bucket.append(current)
+
+        if len(_rate_buckets) > 2000:
+            for stale_key in list(_rate_buckets):
+                stamps = _rate_buckets[stale_key]
+                if not stamps or current - stamps[-1] > 3600:
+                    _rate_buckets.pop(stale_key, None)
+
+    return True
+
+
+def login_is_locked(ip, limit=5, window=600):
+    current = time()
+
+    with _rate_lock:
+        stamps = _login_failures.get(ip, [])
+        stamps[:] = [stamp for stamp in stamps if current - stamp < window]
+        _login_failures[ip] = stamps
+        return len(stamps) >= limit
+
+
+def record_login_failure(ip, window=600):
+    current = time()
+
+    with _rate_lock:
+        stamps = _login_failures.setdefault(ip, [])
+        stamps[:] = [stamp for stamp in stamps if current - stamp < window]
+        stamps.append(current)
+
+        if len(_login_failures) > 500:
+            for stale_ip in list(_login_failures):
+                if not _login_failures[stale_ip]:
+                    _login_failures.pop(stale_ip, None)
+
+
+def clear_login_failures(ip):
+    with _rate_lock:
+        _login_failures.pop(ip, None)
+
+
+def csrf_token():
+    token = session.get("csrf_token")
+
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+
+    return token
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+@app.before_request
+def csrf_protect():
+    if request.method != "POST":
+        return None
+
+    # Reject large/non-JSON draft requests before Flask parses multipart forms.
+    if request.endpoint == "ai_publish":
+        if not request.is_json:
+            return jsonify(error="请从发布页使用智能填写。"), 415
+        if not request.content_length or request.content_length > 450 * 1024:
+            return jsonify(error="请缩小图片或精简文字后重试。"), 413
+
+    expected = session.get("csrf_token")
+    supplied = (
+        request.form.get("csrf_token")
+        or request.headers.get("X-CSRF-Token")
+        or ""
+    )
+
+    if (
+        not expected
+        or not supplied
+        or not supplied.isascii()
+        or not hmac.compare_digest(str(expected), str(supplied))
+    ):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "CSRF validation failed"}), 400
+
+        flash("请求校验失败，请刷新页面后重试。", "error")
+        return redirect(url_for("index"))
+
+    return None
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=()",
+    )
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+
+    if request.is_secure:
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+
+    if request.path.startswith("/admin"):
+        response.headers["Cache-Control"] = "no-store"
+
+    return response
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Request body too large"}), 413
+
+    flash("上传内容过大（图片请控制在 10MB 以内）。", "error")
+    return redirect(url_for("index"))
+
 
 
 # ============================================================
@@ -379,7 +576,60 @@ def require_admin():
 
 
 def generate_manage_code():
-    return secrets.token_hex(3).upper()
+    return secrets.token_hex(8).upper()
+
+
+def manage_code_digest(kind, item_id, manage_code):
+    raw = f"{kind}:{item_id}:{manage_code}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def remember_owned_item(kind, item_id, manage_code):
+    """在签名会话中只保存管理码摘要，不保存管理码明文。"""
+    digest = manage_code_digest(kind, item_id, manage_code)
+    owned = list(session.get("owned_items") or [])
+
+    if digest not in owned:
+        owned.append(digest)
+
+    session["owned_items"] = owned[-20:]
+
+
+def owns_item(kind, item_id, manage_code):
+    if not manage_code:
+        return False
+
+    digest = manage_code_digest(kind, item_id, manage_code)
+    return digest in (session.get("owned_items") or [])
+
+
+def admin_credentials_configured():
+    return bool(
+        ADMIN_USERNAME
+        and (ADMIN_PASSWORD or ADMIN_PASSWORD_HASH)
+    )
+
+
+def verify_admin(username, password):
+    if not admin_credentials_configured():
+        return False
+
+    if not hmac.compare_digest(
+        str(username or ""),
+        str(ADMIN_USERNAME),
+    ):
+        return False
+
+    if ADMIN_PASSWORD_HASH:
+        try:
+            return check_password_hash(ADMIN_PASSWORD_HASH, password)
+        except ValueError:
+            return False
+
+    return hmac.compare_digest(
+        str(password or ""),
+        str(ADMIN_PASSWORD),
+    )
 
 
 def get_table_name(kind):
@@ -395,19 +645,17 @@ def allowed_file(filename):
 
 
 def get_client_ip():
-    forwarded_for = request.headers.get(
-        "X-Forwarded-For",
-        "",
-    )
-
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-
+    # ProxyFix 已按可信代理数改写 remote_addr，避免直接信任客户端可伪造的 XFF。
     return request.remote_addr or "unknown"
 
 
 def is_duplicate_submit(ip, interval=5):
     current = time()
+
+    if len(last_submit_time) > 2000:
+        for stale_ip in list(last_submit_time):
+            if current - last_submit_time[stale_ip] > 300:
+                last_submit_time.pop(stale_ip, None)
 
     if (
         ip in last_submit_time
@@ -441,10 +689,9 @@ def get_headers(content_type="application/json"):
 
 def handle_response(response):
     if response.status_code >= 400:
-        print(
-            "Supabase error:",
+        app.logger.warning(
+            "Supabase request failed with HTTP %s",
             response.status_code,
-            response.text,
         )
         return None
 
@@ -457,7 +704,7 @@ def handle_response(response):
         return None
 
 
-def sb_select(table, params=None):
+def sb_select(table, params=None, attempts=2, timeout=30):
     if not check_supabase_config():
         print("Supabase config missing.")
         return []
@@ -469,20 +716,41 @@ def sb_select(table, params=None):
     if params:
         query.update(params)
 
-    try:
-        response = requests.get(
-            url,
-            headers=get_headers(),
-            params=query,
-            timeout=15,
-        )
-    except requests.RequestException as exc:
-        print("Supabase select request failed:", exc)
-        return []
+    for attempt in range(attempts):
+        try:
+            response = requests.get(
+                url,
+                headers=get_headers(),
+                params=query,
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            print("Supabase select request failed:", exc)
 
-    result = handle_response(response)
+            if attempt + 1 < attempts:
+                sleep(0.8)
+                continue
 
-    return result if isinstance(result, list) else []
+            return []
+
+        if response.status_code >= 400:
+            print(
+                "Supabase select error:",
+                response.status_code,
+                response.text[:300],
+            )
+
+            if attempt + 1 < attempts:
+                sleep(0.8)
+                continue
+
+            return []
+
+        result = handle_response(response)
+
+        return result if isinstance(result, list) else []
+
+    return []
 
 
 def sb_insert(table, data):
@@ -705,10 +973,9 @@ def upload_image_to_supabase(file_storage):
         return ""
 
     if response.status_code >= 400:
-        print(
-            "Storage upload error:",
+        app.logger.warning(
+            "Storage upload failed with HTTP %s",
             response.status_code,
-            response.text,
         )
         return ""
 
@@ -730,6 +997,20 @@ def similarity(a, b):
         return 0.0
 
     return SequenceMatcher(None, a, b).ratio()
+
+
+MOCK_LOCATION_PREFIXES = ("模拟·", "模拟-", "模拟:", "模拟/")
+
+
+def comparable_location(value):
+    """去掉模拟数据的地点前缀，避免“模拟·”让任意两个地点都被判为相近。"""
+    text = str(value or "").strip()
+
+    for prefix in MOCK_LOCATION_PREFIXES:
+        if text.startswith(prefix):
+            return text[len(prefix):].strip()
+
+    return text
 
 
 def _known_match_value(value):
@@ -964,8 +1245,8 @@ def calc_match_score(lost, found):
         reasons.append("颜色接近")
 
     if similarity(
-        lost.get("location"),
-        found.get("location"),
+        comparable_location(lost.get("location")),
+        comparable_location(found.get("location")),
     ) >= 0.2:
         score += 15
         reasons.append("地点相近")
@@ -1118,8 +1399,8 @@ def ai_attribute_score(lost, found):
         else:
             reasons.append("颜色不一致")
 
-    lost_location = str(lost.get("location") or "").strip()
-    found_location = str(found.get("location") or "").strip()
+    lost_location = comparable_location(lost.get("location"))
+    found_location = comparable_location(found.get("location"))
 
     if (
         _known_match_value(lost_location)
@@ -1194,6 +1475,11 @@ def ai_item_payload(item, kind):
 @app.route("/api/ai-match/<lost_id>")
 def ai_match_candidates(lost_id):
     """返回候选招领数据，由浏览器端执行模型推理。"""
+    if not rate_limit(f"ai_match:{get_client_ip()}", 30, 60):
+        return jsonify({
+            "error": "Too many requests. Please retry later.",
+        }), 429
+
     if not check_supabase_config():
         return jsonify({
             "error": "Supabase configuration is missing.",
@@ -1271,11 +1557,23 @@ def ai_match_candidates(lost_id):
 
 @app.route("/ai-match-test")
 def ai_match_test():
+    if not (
+        require_admin()
+        or os.environ.get("ENABLE_TEST_PAGES") == "1"
+    ):
+        abort(404)
+
     return render_template("ai-match-test.html")
 
 
 @app.route("/ai-test")
 def ai_test():
+    if not (
+        require_admin()
+        or os.environ.get("ENABLE_TEST_PAGES") == "1"
+    ):
+        abort(404)
+
     return render_template("ai-test.html")
 
 
@@ -1335,6 +1633,16 @@ def index():
     )
 
 
+@app.route("/api/publish-assist/<kind>", methods=["POST"])
+def ai_publish(kind):
+    result, status = publish_suggestions(
+        kind, request.get_json(silent=True), CATEGORIES, get_client_ip(), rate_limit
+    )
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
 @app.route("/publish/<kind>", methods=["GET", "POST"])
 def publish(kind):
     if kind not in {"lost", "found"}:
@@ -1386,6 +1694,42 @@ def publish(kind):
             )
             return render_template("publish.html", kind=kind)
 
+        if (
+            len(item_name) > 80
+            or len(color) > 30
+            or len(location) > 120
+            or len(description) > 1500
+            or len(contact) > 120
+        ):
+            flash("填写内容过长，请精简后再提交。", "error")
+            return render_template("publish.html", kind=kind)
+
+        if category not in CATEGORIES:
+            flash("请选择有效的物品类别。", "error")
+            return render_template("publish.html", kind=kind)
+
+        try:
+            parsed_date = datetime.strptime(event_date, "%Y-%m-%d")
+        except ValueError:
+            flash("日期格式不正确，请使用 YYYY-MM-DD。", "error")
+            return render_template("publish.html", kind=kind)
+
+        if not (2000 <= parsed_date.year <= 2100):
+            flash("日期超出合理范围。", "error")
+            return render_template("publish.html", kind=kind)
+
+        if (
+            image_file
+            and image_file.filename
+            and not allowed_file(image_file.filename)
+        ):
+            flash("图片仅支持 JPG、PNG、GIF、WebP 格式。", "error")
+            return render_template("publish.html", kind=kind)
+
+        if not rate_limit(f"publish:{ip}", 10, 60):
+            flash("提交过于频繁，请稍后再试。", "error")
+            return render_template("publish.html", kind=kind)
+
         if not check_supabase_config():
             flash(
                 "发布失败：Supabase 配置缺失，请检查环境变量。",
@@ -1405,18 +1749,30 @@ def publish(kind):
         )
 
         if existing_item:
-            flash(
-                f"该信息已发布。信息ID：{existing_item.get('id')}，"
-                f"管理码：{existing_item.get('manage_code')}。请截图保存。",
-                "success",
-            )
+            existing_id = existing_item.get("id")
+            existing_code = existing_item.get("manage_code")
+
+            if owns_item(kind, existing_id, existing_code):
+                flash(
+                    f"该信息已发布。信息ID：{existing_id}，"
+                    f"管理码：{existing_code}。请截图保存。",
+                    "success",
+                )
+                show_code = 1
+            else:
+                flash(
+                    f"该信息已存在（信息ID：{existing_id}）。"
+                    "如为本人发布，请到“我的发布”使用信息ID和管理码管理。",
+                    "warning",
+                )
+                show_code = None
 
             return redirect(
                 url_for(
                     "detail",
                     kind=kind,
-                    item_id=existing_item.get("id"),
-                    show_code=1,
+                    item_id=existing_id,
+                    show_code=show_code,
                 )
             )
 
@@ -1449,12 +1805,7 @@ def publish(kind):
 
         item_id = created_item.get("id")
 
-        session["last_publish"] = {
-            "kind": kind,
-            "item_id": item_id,
-            "manage_code": manage_code,
-            "time": time(),
-        }
+        remember_owned_item(kind, item_id, manage_code)
 
         flash(
             f"发布成功！信息ID：{item_id}，"
@@ -1526,15 +1877,7 @@ def list_items(kind):
             if item.get("status") == status
         ]
 
-    all_categories = [
-        "证件卡类",
-        "电子产品",
-        "书本文具",
-        "日用品",
-        "衣物配饰",
-        "钥匙门禁",
-        "其他",
-    ]
+    all_categories = CATEGORIES
 
     items, pager = paginate(items, 24)
     return render_template(
@@ -1562,13 +1905,18 @@ def detail(kind, item_id):
         return redirect(url_for("index"))
 
     comments = get_comments(kind, item_id)
-    show_code = request.args.get("show_code") == "1"
+    can_manage = owns_item(kind, item_id, item.get("manage_code"))
+    show_code = request.args.get("show_code") == "1" and can_manage
+    item_view = dict(item)
+    manage_code = item_view.pop("manage_code", None) if can_manage else None
+    item_view.pop("manage_code", None)
 
     return render_template(
         "detail.html",
         kind=kind,
-        item=item,
+        item=item_view,
         show_code=show_code,
+        manage_code=manage_code,
         comments=comments,
     )
 
@@ -1578,6 +1926,7 @@ def add_comment(kind, item_id):
     if kind not in {"lost", "found"}:
         return redirect(url_for("index"))
 
+    ip = get_client_ip()
     nickname = request.form.get("nickname", "").strip()
     contact = request.form.get("contact", "").strip()
     message = request.form.get("message", "").strip()
@@ -1587,6 +1936,22 @@ def add_comment(kind, item_id):
             "留言失败：昵称和留言内容不能为空。",
             "error",
         )
+        return redirect(
+            url_for("detail", kind=kind, item_id=item_id)
+        )
+
+    if (
+        len(nickname) > 40
+        or len(contact) > 80
+        or len(message) > 1000
+    ):
+        flash("留言内容过长，请精简后再提交。", "error")
+        return redirect(
+            url_for("detail", kind=kind, item_id=item_id)
+        )
+
+    if not rate_limit(f"comment:{ip}", 8, 60):
+        flash("留言过于频繁，请稍后再试。", "error")
         return redirect(
             url_for("detail", kind=kind, item_id=item_id)
         )
@@ -1717,15 +2082,7 @@ def match_page():
                 ),
             })
 
-    all_categories = [
-        "证件卡类",
-        "电子产品",
-        "书本文具",
-        "日用品",
-        "衣物配饰",
-        "钥匙门禁",
-        "其他",
-    ]
+    all_categories = CATEGORIES
 
     return render_template(
         "match.html", pager=pager, selected_id=selected_id,
@@ -1747,6 +2104,16 @@ def manage_lookup():
     kind = None
 
     if request.method == "POST":
+        ip = get_client_ip()
+
+        if not rate_limit(f"manage_lookup:{ip}", 10, 60):
+            flash("查询过于频繁，请稍后再试。", "error")
+            return render_template(
+                "manage_lookup.html",
+                item=None,
+                kind=None,
+            ), 429
+
         kind = request.form.get("kind", "").strip()
         item_id = request.form.get("item_id", "").strip()
 
@@ -1758,7 +2125,9 @@ def manage_lookup():
         if (
             kind not in {"lost", "found"}
             or not item_id
+            or not item_id.isdigit()
             or not manage_code
+            or len(manage_code) > 32
         ):
             flash(
                 "请完整填写信息类型、信息ID和管理码。",
@@ -1771,9 +2140,10 @@ def manage_lookup():
             )
 
         table = get_table_name(kind)
-        item = get_item_by_id(table, item_id)
+        item = get_item_by_id(table, int(item_id))
+        stored_code = str((item or {}).get("manage_code") or "").upper()
 
-        if not item or item.get("manage_code") != manage_code:
+        if not item or not hmac.compare_digest(stored_code, manage_code):
             flash(
                 "未找到对应信息，或管理码错误。",
                 "error",
@@ -1784,10 +2154,13 @@ def manage_lookup():
                 kind=None,
             )
 
+        remember_owned_item(kind, item.get("id"), item.get("manage_code"))
+
         return render_template(
             "manage_lookup.html",
             item=item,
             kind=kind,
+            manage_code=item.get("manage_code"),
         )
 
     return render_template(
@@ -1805,6 +2178,12 @@ def manage_action(kind, item_id):
     if kind not in {"lost", "found"}:
         return redirect(url_for("manage_lookup"))
 
+    ip = get_client_ip()
+
+    if not rate_limit(f"manage_action:{ip}", 20, 60):
+        flash("操作过于频繁，请稍后再试。", "error")
+        return redirect(url_for("manage_lookup"))
+
     action = request.form.get("action", "").strip()
 
     manage_code = request.form.get(
@@ -1816,23 +2195,32 @@ def manage_action(kind, item_id):
 
     table = get_table_name(kind)
     item = get_item_by_id(table, item_id)
+    stored_code = str((item or {}).get("manage_code") or "").upper()
 
-    if not item or item.get("manage_code") != manage_code:
+    if not item or not hmac.compare_digest(stored_code, manage_code):
         flash("操作失败，管理码错误。", "error")
         return redirect(url_for("manage_lookup"))
 
     if action == "delete":
-        sb_delete(table, item_id)
-        flash("删除成功。", "success")
+        if sb_delete(table, item_id):
+            flash("删除成功。", "success")
+        else:
+            flash("删除失败，请稍后重试。", "error")
         return redirect(url_for("manage_lookup"))
 
     if action == "status":
-        sb_update(
-            table,
-            item_id,
-            {"status": new_status},
+        allowed_statuses = (
+            LOST_STATUSES if kind == "lost" else FOUND_STATUSES
         )
-        flash("状态修改成功。", "success")
+
+        if new_status not in allowed_statuses:
+            flash("状态值不合法。", "error")
+            return redirect(url_for("manage_lookup"))
+
+        if sb_update(table, item_id, {"status": new_status}):
+            flash("状态修改成功。", "success")
+        else:
+            flash("状态修改失败，请稍后重试。", "error")
 
         return redirect(
             url_for("detail", kind=kind, item_id=item_id)
@@ -1849,25 +2237,47 @@ def manage_action(kind, item_id):
 @app.route("/admin/login", methods=["GET", "POST"])
 def admin_login():
     if request.method == "POST":
+        ip = get_client_ip()
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "").strip()
 
+        if not admin_credentials_configured():
+            flash(
+                "管理员登录未配置：请在环境变量中设置 ADMIN_USERNAME 与 ADMIN_PASSWORD（或 ADMIN_PASSWORD_HASH）。",
+                "error",
+            )
+            return render_template("admin_login.html"), 503
+
         if (
-            username == ADMIN_USERNAME
-            and password == ADMIN_PASSWORD
+            login_is_locked(ip)
+            or not rate_limit(f"admin_login:{ip}", 20, 600)
         ):
+            flash("登录尝试次数过多，请 10 分钟后再试。", "error")
+            return render_template("admin_login.html"), 429
+
+        if verify_admin(username[:80], password[:200]):
+            clear_login_failures(ip)
+            session.clear()
             session["is_admin"] = True
+            session["admin_since"] = now_str()
+            session["csrf_token"] = secrets.token_urlsafe(32)
+            session.permanent = True
             flash("管理员登录成功。", "success")
             return redirect(url_for("admin"))
 
+        record_login_failure(ip)
+        app.logger.warning("管理员登录失败，来源 IP：%s", ip)
         flash("账号或密码错误。", "error")
 
     return render_template("admin_login.html")
 
 
-@app.route("/admin/logout")
+@app.route("/admin/logout", methods=["POST"])
 def admin_logout():
-    session.pop("is_admin", None)
+    if not require_admin():
+        return redirect(url_for("admin_login"))
+
+    session.clear()
     flash("已退出管理员登录。", "success")
     return redirect(url_for("index"))
 
@@ -1935,15 +2345,19 @@ def update_status(kind, item_id):
         return redirect(url_for("admin"))
 
     new_status = request.form.get("status", "").strip()
+    allowed_statuses = LOST_STATUSES if kind == "lost" else FOUND_STATUSES
+
+    if new_status not in allowed_statuses:
+        flash("状态值不合法。", "error")
+        return redirect(url_for("admin", tab=kind))
+
     table = get_table_name(kind)
 
-    sb_update(
-        table,
-        item_id,
-        {"status": new_status},
-    )
+    if sb_update(table, item_id, {"status": new_status}):
+        flash("状态更新成功。", "success")
+    else:
+        flash("状态更新失败，请稍后重试。", "error")
 
-    flash("状态更新成功。", "success")
     return redirect(url_for("admin", tab=kind))
 
 
@@ -1959,9 +2373,11 @@ def delete_item(kind, item_id):
         return redirect(url_for("admin"))
 
     table = get_table_name(kind)
-    sb_delete(table, item_id)
+    if sb_delete(table, item_id):
+        flash("记录已删除。", "success")
+    else:
+        flash("删除失败，请稍后重试。", "error")
 
-    flash("记录已删除。", "success")
     return redirect(url_for("admin", tab=kind))
 
 
@@ -1973,9 +2389,11 @@ def delete_comment(comment_id):
     if not require_admin():
         return redirect(url_for("admin_login"))
 
-    sb_delete("comments", comment_id)
+    if sb_delete("comments", comment_id):
+        flash("留言已删除。", "success")
+    else:
+        flash("删除失败，请稍后重试。", "error")
 
-    flash("留言已删除。", "success")
     return redirect(url_for("admin", tab="comments"))
 
 
@@ -1985,4 +2403,6 @@ def delete_comment(comment_id):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    # 本地默认只监听回环地址；公网部署由 Procfile 中的 gunicorn 绑定 0.0.0.0。
+    host = os.environ.get("HOST", "127.0.0.1")
+    app.run(host=host, port=port, debug=False, use_reloader=False)

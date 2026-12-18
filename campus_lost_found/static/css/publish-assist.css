@@ -1,0 +1,38 @@
+#post-form [hidden] { display:none !important }
+#post-form .editor-grid { grid-template-columns:32% minmax(0,1fr) }
+#post-form .draft, #draft-output {
+  padding:16px; border-radius:14px; border:1px solid #cedeff;
+  background:linear-gradient(118deg,#f0f5ff,#f7faff);
+}
+.draft-head,.draft-line,.draft-actions { display:flex; align-items:center; gap:10px }
+.draft-head { justify-content:space-between }
+.draft-head h2 { color:#194bbf; font-size:16px; display:flex; align-items:center; gap:7px }
+.draft-head span,.draft-tip,#draft-polish-hint { font-size:13px; color:#506482; line-height:1.55 }
+.draft-line { margin:10px 0; align-items:stretch }
+#draft-note { margin:0; resize:vertical; flex:1; min-height:60px; padding:9px 12px }
+#draft-fill { align-self:center; font-size:14px; padding:10px 15px; gap:6px }
+#post-form .draft-use,#draft-fields label { display:flex; align-items:center; gap:8px; cursor:pointer; font-size:14px }
+#post-form .draft-use { margin-top:8px; color:#294d97; font-weight:500 }
+#post-form :is(.draft-use,#draft-fields) input[type=checkbox] {
+  width:17px; height:17px; min-height:0; margin:0; flex:none; accent-color:var(--blue)
+}
+#draft-output { font-size:14px; color:#214481; background:white; margin-top:-6px }
+#draft-status:focus { outline:none }
+#draft-fields label { border-top:1px solid #e1e9f5; padding:10px 0; font-weight:400; color:var(--ink) }
+#draft-fields strong { width:62px; flex:none; color:var(--muted); font-weight:500 }
+#draft-fields { margin-top:10px }
+.draft-actions { margin-top:6px; gap:18px }
+#draft-polish,#draft-discard,#draft-cancel,#draft-undo { font-size:14px; font-weight:600; color:#2054ce; min-height:32px }
+#draft-polish-hint { display:block; margin-top:5px }
+#draft-risk,.draft-tip.caution,#draft-output.warn { color:#884409 }
+#draft-risk { padding:12px; background:#fff6e4; font-size:14px; border-radius:10px }
+#draft-apply:disabled { cursor:default }
+@media(max-width:760px) {
+  #post-form .editor-grid { grid-template-columns:1fr }
+  #draft-output { scroll-margin-bottom:calc(88px + env(safe-area-inset-bottom)) }
+  #post-form .draft,#draft-output { padding:13px }
+  .draft-line { flex-direction:column }
+  #draft-fill { width:100%; justify-content:center }
+  #draft-fields label { align-items:flex-start }
+  #post-form #draft-fields input[type=checkbox] { margin-top:3px }
+}

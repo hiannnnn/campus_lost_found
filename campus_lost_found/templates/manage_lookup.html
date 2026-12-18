@@ -11,6 +11,7 @@
     <p class="help-text">输入发布时保存的信息 ID 和管理码，可修改状态或删除记录。</p>
     {% set kind=kind or request.args.get('kind') %}
     <form method="post" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-item">
             <label>信息类型</label>
             <select name="kind" required>
@@ -64,6 +65,7 @@
 
     <div class="manage-actions-grid">
         <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="action" value="status">
             <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
 
@@ -85,12 +87,13 @@
         </form>
 
         <form method="post" action="{{ url_for('manage_action', kind=kind, item_id=item.id) }}" class="inline-form" onsubmit="return confirm('确定删除这条信息吗？删除后不可恢复。')">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="action" value="delete">
             <input type="hidden" name="manage_code" value="{{ item.manage_code }}">
             <button class="btn btn-danger btn-small" type="submit">删除这条信息</button>
         </form>
 
-        <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind=kind, item_id=item.id) }}">查看详情页</a>
+        <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind=kind, item_id=item.id, show_code=1) }}">查看详情页</a>
     </div>
 </div>
 {% endif %}

@@ -39,7 +39,7 @@
                 <h3>发布者管理信息</h3>
                 <p><strong>信息ID：</strong>{{ item.id }}</p>
 
-                    <p><strong>管理码：</strong>{{ item.manage_code }}</p>
+                    <p><strong>管理码：</strong>{{ manage_code }}</p>
                     <p class="help-text">
                         请立即截图保存。以后可在“我的信息管理”页面中，通过 信息ID + 管理码 修改状态或删除信息。
                     </p>
@@ -61,6 +61,7 @@
     </div>
 
     <form method="post" action="{{ url_for('add_comment', kind=kind, item_id=item.id) }}" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-item">
             <label>昵称</label>
             <input type="text" name="nickname" placeholder="例如：热心同学" required>

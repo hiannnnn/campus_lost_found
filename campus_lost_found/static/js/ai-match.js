@@ -33,11 +33,38 @@ const TEXT_HIGH = 0.95;
 const VISION_LOW = 0.20;
 const VISION_HIGH = 0.85;
 
+// 视觉分：DINOv2 patch 局部匹配为主，CLS 全局向量只作兜底。
+// 统一把原图按比例放进 224 内容区，再嵌入 256 画布，避免中心裁剪切掉主体。
+const IMAGE_LETTERBOX_SIZE = 256;
+const IMAGE_MODEL_INPUT = 224;
+const IMAGE_LETTERBOX_PAD = (IMAGE_LETTERBOX_SIZE - IMAGE_MODEL_INPUT) / 2;
+
+const VISION_LOCAL_LOW = 0.62;
+const VISION_LOCAL_HIGH = 0.92;
+const VISION_TOP_FRACTION = 0.10;
+const VISION_MIN_MATCH_SIM = 0.45;
+const VISION_RATIO_THRESHOLD = 1.08;
+const VISION_TOP_WEIGHT = 0.85;
+const VISION_MATCH_WEIGHT = 0.15;
+const VISION_MATCH_FULL = 0.15;
+
+const VISION_CONFIDENCE_MEDIUM = 0.72;
+const VISION_CONFIDENCE_HIGH = 0.85;
+
+// 颜色证据只在失物颜色明确为彩色、且双方图片有足够彩色像素时启用。
+const COLOR_MIN_CHROMA_FRAC = 0.15;
+const COLOR_LOW = 0.02;
+const COLOR_HIGH = 0.25;
+const COLOR_WEIGHT = 0.20;
+const CHROMATIC_COLOR_PATTERN = /(红|橙|黄|绿|青|蓝|紫|粉|棕|咖|金|彩|卡其)/;
+
+const IMAGE_CACHE_LIMIT = 80;
+
 let imagePipelinePromise = null;
 let textPipelinePromise = null;
 let busy = false;
 
-const imageVectorCache = new Map();
+const imageAnalysisCache = new Map();
 const textVectorCache = new Map();
 
 const zh = {
@@ -133,7 +160,7 @@ function scaleSimilarity(raw, low, high) {
   ) * 100;
 }
 
-function imageOutputToVector(output) {
+function imageOutputToFeature(output) {
   const dims = output?.dims;
   const data = output?.data;
 
@@ -141,17 +168,67 @@ function imageOutputToVector(output) {
     throw new Error("图片模型没有返回有效特征。");
   }
 
-  // 预期形状：[1, token 数量, 特征维度]
+  // 预期形状：[1, token 数量, 特征维度]；第 0 个 token 是 CLS，其余是 patch。
   if (dims.length === 3 && dims[0] === 1) {
+    const tokenCount = dims[1];
     const hiddenSize = dims[2];
+    const cls = new Float32Array(hiddenSize);
+    let clsNorm = 0;
 
-    // 使用第一个 CLS token
-    return Array.from(data.slice(0, hiddenSize));
+    for (let j = 0; j < hiddenSize; j++) {
+      const value = Number(data[j]) || 0;
+      cls[j] = value;
+      clsNorm += value * value;
+    }
+
+    if (clsNorm > 0) {
+      const inverse = 1 / Math.sqrt(clsNorm);
+      for (let j = 0; j < hiddenSize; j++) cls[j] *= inverse;
+    }
+
+    const patchCount = Math.max(0, tokenCount - 1);
+    const patches = new Float32Array(patchCount * hiddenSize);
+
+    for (let token = 1; token < tokenCount; token++) {
+      const sourceOffset = token * hiddenSize;
+      const targetOffset = (token - 1) * hiddenSize;
+      let patchNorm = 0;
+
+      for (let j = 0; j < hiddenSize; j++) {
+        const value = Number(data[sourceOffset + j]) || 0;
+        patches[targetOffset + j] = value;
+        patchNorm += value * value;
+      }
+
+      if (patchNorm > 0) {
+        const inverse = 1 / Math.sqrt(patchNorm);
+        for (let j = 0; j < hiddenSize; j++) {
+          patches[targetOffset + j] *= inverse;
+        }
+      }
+    }
+
+    return { cls, patches, patchCount, hiddenSize };
   }
 
-  // 某些模型输出为单个全局向量
+  // 某些模型输出为单个全局向量，此时只能走 CLS 兜底路径。
   if (dims.length === 2 && dims[0] === 1) {
-    return Array.from(data);
+    const hiddenSize = dims[1];
+    const cls = new Float32Array(hiddenSize);
+    let norm = 0;
+
+    for (let j = 0; j < hiddenSize; j++) {
+      const value = Number(data[j]) || 0;
+      cls[j] = value;
+      norm += value * value;
+    }
+
+    if (norm > 0) {
+      const inverse = 1 / Math.sqrt(norm);
+      for (let j = 0; j < hiddenSize; j++) cls[j] *= inverse;
+    }
+
+    return { cls, patches: null, patchCount: 0, hiddenSize };
   }
 
   throw new Error(
@@ -193,19 +270,321 @@ function textOutputToVector(output) {
   );
 }
 
-async function getImageVector(url, extractor) {
-  if (!url) return null;
+function isChromaticColor(value) {
+  return CHROMATIC_COLOR_PATTERN.test(String(value || ""));
+}
 
-  if (imageVectorCache.has(url)) {
-    return imageVectorCache.get(url);
+function loadImageElement(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.decoding = "async";
+    image.crossOrigin = "anonymous";
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(
+      new Error("图片加载失败（可能不允许跨域读取）")
+    );
+    image.src = url;
+  });
+}
+
+function buildLetterboxCanvas(image) {
+  const canvas = document.createElement("canvas");
+  canvas.width = IMAGE_LETTERBOX_SIZE;
+  canvas.height = IMAGE_LETTERBOX_SIZE;
+  const context = canvas.getContext("2d");
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+
+  if (!width || !height) {
+    throw new Error("图片尺寸无效。");
   }
 
-  const output = await extractor(url);
-  const vector = imageOutputToVector(output);
+  context.fillStyle = "#7c7c7c";
+  context.fillRect(0, 0, IMAGE_LETTERBOX_SIZE, IMAGE_LETTERBOX_SIZE);
 
-  imageVectorCache.set(url, vector);
+  const scale = Math.min(
+    IMAGE_MODEL_INPUT / width,
+    IMAGE_MODEL_INPUT / height
+  );
+  const drawWidth = Math.max(1, Math.round(width * scale));
+  const drawHeight = Math.max(1, Math.round(height * scale));
+  const offsetX =
+    IMAGE_LETTERBOX_PAD + (IMAGE_MODEL_INPUT - drawWidth) / 2;
+  const offsetY =
+    IMAGE_LETTERBOX_PAD + (IMAGE_MODEL_INPUT - drawHeight) / 2;
 
-  return vector;
+  // 先把整张图按比例缩进 224×224 内容区，再居中放到 256 画布；
+  // DINOv2 处理器的 256→224 中心裁剪正好落在内容区，不会切掉边缘主体。
+  context.drawImage(
+    image,
+    offsetX,
+    offsetY,
+    drawWidth,
+    drawHeight
+  );
+
+  return canvas;
+}
+
+function imageColorStats(canvas) {
+  const context = canvas.getContext("2d", {
+    willReadFrequently: true
+  });
+  const { data } = context.getImageData(
+    0,
+    0,
+    IMAGE_LETTERBOX_SIZE,
+    IMAGE_LETTERBOX_SIZE
+  );
+  const histogram = new Float32Array(12);
+  const totalPixels = IMAGE_LETTERBOX_SIZE * IMAGE_LETTERBOX_SIZE;
+  let chromaticPixels = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i] / 255;
+    const g = data[i + 1] / 255;
+    const b = data[i + 2] / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const value = max;
+    const saturation = max > 0 ? (max - min) / max : 0;
+
+    if (!(saturation > 0.25 && value > 0.15)) continue;
+
+    const delta = max - min;
+    let hue;
+
+    if (max === r) {
+      hue = ((g - b) / delta) % 6;
+    } else if (max === g) {
+      hue = (b - r) / delta + 2;
+    } else {
+      hue = (r - g) / delta + 4;
+    }
+
+    hue *= 60;
+    if (hue < 0) hue += 360;
+
+    histogram[Math.min(11, Math.floor(hue / 30))] += 1;
+    chromaticPixels += 1;
+  }
+
+  if (chromaticPixels > 0) {
+    for (let i = 0; i < histogram.length; i++) {
+      histogram[i] /= chromaticPixels;
+    }
+  }
+
+  return {
+    histogram,
+    chromaFraction: chromaticPixels / totalPixels
+  };
+}
+
+function colorCosine(a, b) {
+  if (!a || !b) return 0;
+
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+
+  for (let i = 0; i < a.histogram.length; i++) {
+    dot += a.histogram[i] * b.histogram[i];
+    normA += a.histogram[i] * a.histogram[i];
+    normB += b.histogram[i] * b.histogram[i];
+  }
+
+  if (!normA || !normB) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+function patchSimilarity(a, b) {
+  const countA = a.patchCount;
+  const countB = b.patchCount;
+  const size = a.hiddenSize;
+  const bestPerPatch = new Float32Array(countA);
+  let matchCount = 0;
+
+  for (let i = 0; i < countA; i++) {
+    const offsetA = i * size;
+    let best = -Infinity;
+    let second = -Infinity;
+
+    for (let j = 0; j < countB; j++) {
+      const offsetB = j * size;
+      let dot = 0;
+
+      for (let k = 0; k < size; k++) {
+        dot += a.patches[offsetA + k] * b.patches[offsetB + k];
+      }
+
+      if (dot > best) {
+        second = best;
+        best = dot;
+      } else if (dot > second) {
+        second = dot;
+      }
+    }
+
+    bestPerPatch[i] = best;
+
+    if (
+      best >= VISION_MIN_MATCH_SIM &&
+      best / Math.max(second, 1e-6) >= VISION_RATIO_THRESHOLD
+    ) {
+      matchCount += 1;
+    }
+  }
+
+  const sorted = Array.from(bestPerPatch).sort((x, y) => y - x);
+  const topCount = Math.max(
+    1,
+    Math.ceil(countA * VISION_TOP_FRACTION)
+  );
+  let topSum = 0;
+
+  for (let i = 0; i < topCount; i++) topSum += sorted[i];
+
+  return {
+    topMean: topSum / topCount,
+    matchRate: matchCount / countA
+  };
+}
+
+async function getImageAnalysis(url, extractor) {
+  if (!url) return null;
+
+  if (imageAnalysisCache.has(url)) {
+    return imageAnalysisCache.get(url);
+  }
+
+  const image = await loadImageElement(url);
+  const canvas = buildLetterboxCanvas(image);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  const output = await extractor(dataUrl);
+  const feature = imageOutputToFeature(output);
+  const analysis = {
+    cls: feature.cls,
+    patches: feature.patches,
+    patchCount: feature.patchCount,
+    hiddenSize: feature.hiddenSize,
+    color: imageColorStats(canvas)
+  };
+
+  if (imageAnalysisCache.size >= IMAGE_CACHE_LIMIT) {
+    const oldest = imageAnalysisCache.keys().next().value;
+    imageAnalysisCache.delete(oldest);
+  }
+
+  imageAnalysisCache.set(url, analysis);
+  return analysis;
+}
+
+function compareImageAnalyses(
+  lostAnalysis,
+  foundAnalysis,
+  lostColor
+) {
+  const clsCosine = cosine(
+    lostAnalysis.cls,
+    foundAnalysis.cls
+  );
+  const colorRaw = colorCosine(
+    lostAnalysis.color,
+    foundAnalysis.color
+  );
+  const colorUsed =
+    isChromaticColor(lostColor) &&
+    lostAnalysis.color.chromaFraction >= COLOR_MIN_CHROMA_FRAC &&
+    foundAnalysis.color.chromaFraction >= COLOR_MIN_CHROMA_FRAC;
+  const colorScore = colorUsed
+    ? scaleSimilarity(colorRaw, COLOR_LOW, COLOR_HIGH)
+    : null;
+
+  if (
+    lostAnalysis.patches &&
+    foundAnalysis.patches &&
+    lostAnalysis.patchCount > 0 &&
+    foundAnalysis.patchCount > 0
+  ) {
+    const local = patchSimilarity(
+      lostAnalysis,
+      foundAnalysis
+    );
+    const localRaw =
+      VISION_TOP_WEIGHT * local.topMean +
+      VISION_MATCH_WEIGHT *
+        Math.min(1, local.matchRate / VISION_MATCH_FULL);
+    const localScore = scaleSimilarity(
+      localRaw,
+      VISION_LOCAL_LOW,
+      VISION_LOCAL_HIGH
+    );
+    let visualScore = localScore;
+
+    if (colorUsed && colorScore !== null) {
+      visualScore =
+        (1 - COLOR_WEIGHT) * localScore +
+        COLOR_WEIGHT * colorScore;
+    }
+
+    const confidence =
+      localRaw >= VISION_CONFIDENCE_HIGH
+        ? "high"
+        : localRaw >= VISION_CONFIDENCE_MEDIUM
+          ? "medium"
+          : "low";
+
+    return {
+      cls: clsCosine,
+      raw: localRaw,
+      localRaw,
+      localScore,
+      topMean: local.topMean,
+      matchRate: local.matchRate,
+      colorRaw,
+      colorUsed,
+      colorScore,
+      mode: "local",
+      confidence,
+      usable: confidence !== "low",
+      score: visualScore
+    };
+  }
+
+  // 没有 patch 特征时退回 CLS 全局余弦，保证旧模型/旧输出仍可用。
+  const globalScore = scaleSimilarity(
+    clsCosine,
+    VISION_LOW,
+    VISION_HIGH
+  );
+  let visualScore = globalScore;
+
+  if (
+    colorUsed &&
+    colorScore !== null &&
+    globalScore !== null
+  ) {
+    visualScore =
+      (1 - COLOR_WEIGHT) * globalScore +
+      COLOR_WEIGHT * colorScore;
+  }
+
+  return {
+    cls: clsCosine,
+    raw: clsCosine,
+    localRaw: null,
+    localScore: null,
+    topMean: null,
+    matchRate: null,
+    colorRaw,
+    colorUsed,
+    colorScore,
+    mode: "global",
+    confidence: "medium",
+    usable: visualScore !== null,
+    score: visualScore
+  };
 }
 
 async function getTextVector(text, extractor) {
@@ -314,12 +693,13 @@ function fuse(
   attributeScore,
   textScore,
   visualScore,
-  penalty
+  penalty,
+  visualUsable = true
 ) {
   const components = [
     [ATTRIBUTE_WEIGHT, attributeScore],
     [TEXT_WEIGHT, textScore],
-    [VISION_WEIGHT, visualScore]
+    ...(visualUsable ? [[VISION_WEIGHT, visualScore]] : [])
   ].filter(item =>
     item[1] !== null &&
     item[1] !== undefined &&
@@ -374,7 +754,7 @@ function renderResults(container, ranked, response) {
   const note = document.createElement("p");
   note.className = "ai-match-note";
   note.textContent =
-    "分数是实验性排序指标，不是物品相同的概率。";
+    "分数是实验性排序指标，不是物品相同的概率。视觉分以 DINOv2 局部块匹配为主，并结合颜色证据；置信不足时会标为“弱”且不参与融合。";
   container.appendChild(note);
 
   if (response.truncated) {
@@ -446,8 +826,40 @@ function renderResults(container, ranked, response) {
       "视觉分：",
       candidate.visual_score === null
         ? "不可用（" + (candidate.visual_unavailable_reason || "未知原因").slice(0, 180) + "）"
-        : candidate.visual_score.toFixed(2)
+        : candidate.visual_score.toFixed(2) +
+          (candidate.visual_used === false ? "（弱证据，未参与融合）" : "")
     );
+
+    if (candidate.visual_details) {
+      const details = candidate.visual_details;
+      const evidence = [];
+
+      if (details.mode === "local") {
+        evidence.push(
+          "局部 " + details.localRaw.toFixed(2) +
+          "（匹配率 " + details.matchRate.toFixed(2) + "）"
+        );
+        evidence.push(
+          details.colorUsed && details.colorCos !== null
+            ? "颜色 " + details.colorCos.toFixed(2)
+            : "颜色未启用"
+        );
+      } else {
+        evidence.push("全局余弦 " + Number(details.cls).toFixed(2));
+      }
+
+      const confidenceLabels = {
+        high: "高",
+        medium: "中",
+        low: "低"
+      };
+      evidence.push(
+        "置信 " +
+        (confidenceLabels[details.confidence] || details.confidence)
+      );
+
+      addMetric(card, "视觉证据：", evidence.join(" · "));
+    }
 
     addMetric(
       card,
@@ -492,6 +904,8 @@ async function scoreCandidate(lost, candidate, models) {
   let descriptionRaw = null;
   let visualScore = null;
   let visualRaw = null;
+  let visualUsed = false;
+  let visualDetails = null;
   let textReason = models.text ? "没有可比较的名称或描述" : "文本模型加载失败";
   let visualReason = !lost.image_url ? "失物未提供图片"
     : !candidate.image_url ? "招领未提供图片"
@@ -526,23 +940,35 @@ async function scoreCandidate(lost, candidate, models) {
     candidate.image_url
   ) {
     try {
-      const lostVector = await getImageVector(
+      const lostAnalysis = await getImageAnalysis(
         lost.image_url,
         models.image
       );
 
-      const foundVector = await getImageVector(
+      const foundAnalysis = await getImageAnalysis(
         candidate.image_url,
         models.image
       );
 
-      visualRaw = cosine(lostVector, foundVector);
-
-      visualScore = scaleSimilarity(
-        visualRaw,
-        VISION_LOW,
-        VISION_HIGH
+      const visual = compareImageAnalyses(
+        lostAnalysis,
+        foundAnalysis,
+        lost.color
       );
+
+      visualRaw = visual.raw;
+      visualScore = visual.score;
+      visualUsed = visual.usable && visualScore !== null;
+      visualDetails = {
+        mode: visual.mode,
+        localRaw: visual.localRaw,
+        topMean: visual.topMean,
+        matchRate: visual.matchRate,
+        colorCos: visual.colorRaw,
+        colorUsed: visual.colorUsed,
+        cls: visual.cls,
+        confidence: visual.confidence
+      };
     } catch (error) {
       visualReason = "图片读取或推理失败：" + (error?.message || String(error));
       console.warn(
@@ -557,7 +983,8 @@ async function scoreCandidate(lost, candidate, models) {
     candidate.attribute_score,
     textScore,
     visualScore,
-    candidate.conflict_penalty
+    candidate.conflict_penalty,
+    visualUsed
   );
 
   return {
@@ -569,6 +996,10 @@ async function scoreCandidate(lost, candidate, models) {
     description_semantic_cosine: descriptionRaw,
     raw_visual_cosine: visualRaw,
     visual_score: visualScore,
+    visual_used: visualUsed,
+    visual_details: visualDetails,
+    visual_mode: visualDetails ? visualDetails.mode : null,
+    visual_confidence: visualDetails ? visualDetails.confidence : null,
     base_fused_score: fused.base,
     fused_score: fused.final
   };
@@ -597,22 +1028,48 @@ async function runForButton(button) {
   container.replaceChildren();
 
   try {
-    const response = await fetch(
-      button.dataset.apiUrl,
-      {
-        headers: {
-          Accept: "application/json"
+    let payload = null;
+    let lastApiError = null;
+
+    // Supabase 偶尔会在 15 秒左右超时；服务端已加重试，前端再兜底重试两次，
+    // 避免把一次慢查询误报成“失物不存在”而中断整次匹配。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await fetch(
+          button.dataset.apiUrl,
+          {
+            headers: {
+              Accept: "application/json"
+            }
+          }
+        );
+
+        const body = await response.json().catch(() => ({}));
+
+        if (response.ok) {
+          payload = body;
+          break;
         }
+
+        lastApiError = new Error(
+          body.error ||
+          ("候选请求失败：" + response.status)
+        );
+
+        if (response.status < 500 && response.status !== 404) {
+          break;
+        }
+      } catch (error) {
+        lastApiError = error;
       }
-    );
 
-    const payload = await response.json();
+      if (attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
 
-    if (!response.ok) {
-      throw new Error(
-        payload.error ||
-        ("候选请求失败：" + response.status)
-      );
+    if (!payload) {
+      throw lastApiError || new Error("候选请求失败");
     }
 
     if (!payload.candidates?.length) {
@@ -696,6 +1153,10 @@ async function runForButton(button) {
       item => item.visual_score !== null
     ).length;
 
+    const visualWeakCount = ranked.filter(
+      item => item.visual_score !== null && item.visual_used === false
+    ).length;
+
     const textCount = ranked.filter(
       item => item.text_score !== null
     ).length;
@@ -708,7 +1169,11 @@ async function runForButton(button) {
       status.textContent =
         zh.done +
         `（文本：${textCount}/${ranked.length}，` +
-        `图片：${visualCount}/${ranked.length}）` +
+        `图片：${visualCount}/${ranked.length}` +
+        (visualWeakCount
+          ? `，其中弱证据 ${visualWeakCount} 条未参与融合`
+          : "") +
+        "）" +
         (messages.length ? "部分分数不可用：" + messages.join("；") : "");
     }
   } catch (error) {

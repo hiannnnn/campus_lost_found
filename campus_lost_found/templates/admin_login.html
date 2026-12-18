@@ -9,6 +9,7 @@
     </div>
 
     <form method="post" class="form-grid single-col">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-item">
             <label>管理员账号</label>
             <input type="text" name="username" placeholder="请输入管理员账号" required>

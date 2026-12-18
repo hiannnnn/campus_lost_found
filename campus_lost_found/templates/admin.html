@@ -6,7 +6,10 @@
 <div class="panel">
     <div class="panel-header">
         <h2>后台管理</h2>
-        <a class="btn btn-secondary btn-small" href="{{ url_for('admin_logout') }}">退出登录</a>
+        <form method="post" action="{{ url_for('admin_logout') }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-secondary btn-small" type="submit">退出登录</button>
+        </form>
     </div>
 
     <div class="admin-tabs">
@@ -50,6 +53,7 @@
 
         <div class="admin-actions">
             <form method="post" action="{{ url_for('update_status', kind='lost', item_id=item.id) }}" class="admin-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <select name="status">
                     <option value="未找回" {% if item.status == "未找回" %}selected{% endif %}>未找回</option>
                     <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
@@ -61,6 +65,7 @@
             <div class="admin-inline">
                 <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='lost', item_id=item.id) }}">详情</a>
                 <form method="post" action="{{ url_for('delete_item', kind='lost', item_id=item.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条失物信息吗？')">删除</button>
                 </form>
             </div>
@@ -88,6 +93,7 @@
 
         <div class="admin-actions">
             <form method="post" action="{{ url_for('update_status', kind='found', item_id=item.id) }}" class="admin-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <select name="status">
                     <option value="待认领" {% if item.status == "待认领" %}selected{% endif %}>待认领</option>
                     <option value="匹配中" {% if item.status == "匹配中" %}selected{% endif %}>匹配中</option>
@@ -99,6 +105,7 @@
             <div class="admin-inline">
                 <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind='found', item_id=item.id) }}">详情</a>
                 <form method="post" action="{{ url_for('delete_item', kind='found', item_id=item.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条招领信息吗？')">删除</button>
                 </form>
             </div>
@@ -128,6 +135,7 @@
 
         <div class="admin-actions">
             <form method="post" action="{{ url_for('delete_comment', comment_id=comment.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button class="btn btn-danger btn-small" type="submit" onclick="return confirm('确定删除这条留言吗？')">删除留言</button>
             </form>
         </div>

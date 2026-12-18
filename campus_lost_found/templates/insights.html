@@ -1,0 +1,20 @@
+{% extends 'base.html' %}
+{% block title %}找回数据看板{% endblock %}
+{% block content %}
+<section class="svc dash">
+<div class="page-heading"><div><p class="svc-kicker">运营统计</p><h1>物品找回概览</h1></div>
+<a class="btn btn-secondary" href="{{url_for('admin')}}">返回管理</a></div>
+<nav class="modes"><a href="{{url_for('insights')}}" {% if not include %}aria-current="page"{% endif %}>真实发布</a><a href="{{url_for('insights',demo=1)}}" {% if include %}aria-current="page"{% endif %}>包含模拟数据</a></nav>
+<div class="svc-metrics">
+{% for label,number,detail in [
+('失物找回率', ('%.1f%%' % (100*done.lost/counts.lost)) if counts.lost else '—','已找回 %d / %d 件' % (done.lost,counts.lost)),
+('招领已交还',done.found,'招领总计 %d 件' % counts.found),
+('AI 匹配次数',counts.events,'以结果成功展示为准'),
+('匹配反馈',counts.feedback,'其中 %d 次确认相符' % done.feedback)] %}
+<article class="panel"><span>{{label}}</span><strong>{{number}}</strong><small>{{detail}}</small></article>
+{% endfor %}</div>
+<div class="panel svc-distribution"><div class="panel-header"><h2>物品类别分布</h2><span class="badge">共 {{counts.lost+counts.found}} 条</span></div>
+{% for name,n in categories %}<div class="svc-bar"><b>{{name}}</b><progress value="{{n}}" max="{{counts.lost+counts.found}}" aria-label="{{name}}"></progress><span>{{n}} 条</span></div>
+{% else %}<p>该范围暂无发布。</p>{% endfor %}</div>
+<p class="help-text">找回率按仍保留的失物记录计算。匹配次数从升级后开始，按查询物品区分模拟数据。反馈按每对物品、每个方向各保留一次，不能代表算法准确率。</p>
+</section>{% endblock %}

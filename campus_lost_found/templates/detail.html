@@ -27,7 +27,7 @@
                 <div><strong>类别：</strong>{{ item.category }}</div>
 
                 <div><strong>颜色：</strong>{{ item.color or "未填写" }}</div>
-                <div><strong>日期：</strong>{{ item.event_date }}</div>
+                <div><strong>日期：</strong>{{ (item.event_date or '')[:10] }}</div>
 
                 <div class="full"><strong>地点：</strong>{{ item.location }}</div>
                 <div class="full"><strong>联系方式：</strong>{{ item.contact or "未填写" }}</div>
@@ -47,14 +47,30 @@
             {% endif %}
 
             <div class="hero-actions mt-12">
-                {% if kind=='lost' and item.status!='已找回' %}<a class="btn btn-primary" href="{{url_for('match_page',lost_id=item.id)}}">{{icon('ai')}}查看智能匹配</a>{% endif %}
+                {% if kind=='lost' and item.status!='已找回' %}<a class="btn btn-primary" href="{{url_for('match_page',lost_id=item.id)}}">{{icon('ai')}}查看智能匹配</a>{% elif kind=='found' and item.status!='已认领' %}<a class="btn btn-primary" href="{{url_for('match_page',mode='found',found_id=item.id)}}">{{icon('ai')}}查看可能失主</a>{% endif %}
                 <a class="btn btn-secondary" href="{{ url_for('list_items', kind=kind) }}">返回大厅</a>
+                {% if can_manage %}<a class="btn btn-secondary" href="{{url_for('edit_post',kind=kind,item_id=item.id)}}">编辑信息</a>{% endif %}
                 <a href="{{url_for('manage_lookup',kind=kind,item_id=item.id)}}">管理此信息</a>
             </div>
         </div>
     </div>
 </div>
 
+{% if kind=='found' and active(item) and not can_manage %}
+<section class="panel svc">
+<div class="panel-header"><h2>这是你的物品吗？</h2></div>
+{% if claim_options %}
+<form method="post" class="form-grid" action="{{url_for('submit_claim',found_id=item.id)}}">
+<input type="hidden" name="csrf_token" value="{{csrf_token()}}">
+<label class="full">关联我的失物<select name="lost_id" required>{% for x in claim_options %}<option value="{{x.id}}">#{{x.id}} {{x.item_name}} · {{(x.event_date or '')[:10]}}</option>{% endfor %}</select></label>
+<label class="full">未公开的细节<textarea name="proof" rows="3" minlength="8" maxlength="400" placeholder="例如背面的刻字或包内物品。请勿填写证件号或密码。" required></textarea></label>
+<p class="help-text full">仅供对方核对。提交即同意核验通过后互相查看联系方式。请先确认关联的是正确的失物。</p>
+<div class="full"><button class="btn btn-primary">提交认领申请</button></div>
+</form>
+{% else %}
+<p>请先发布寻物启事，或在“我的发布”用管理码验证已有失物。返回这里即可申请认领。</p>
+<div class="svc-actions"><a class="btn btn-primary" href="{{postlost}}">发布失物</a><a class="btn btn-secondary" href="{{manage}}">验证已有失物</a></div>
+{% endif %}</section>{% endif %}
 <div class="panel comment-panel">
     <div class="panel-header">
         <h2>线索留言区</h2>
@@ -68,13 +84,13 @@
         </div>
 
         <div class="form-item">
-            <label>联系方式（可选）</label>
+            <label>联系方式（选填，仅发布者可看完整内容）</label>
             <input type="text" name="contact" placeholder="例如：微信 / 手机号">
         </div>
 
         <div class="form-item full">
             <label>留言内容</label>
-            <textarea name="message" rows="4" placeholder="例如：我今天下午在博文楼门口见过类似物品，可以联系我。" required></textarea>
+            <textarea name="message" rows="4" placeholder="留言内容公开，请勿直接填写个人联系方式。" required></textarea>
         </div>
 
         <div class="form-actions full">

@@ -66,13 +66,22 @@ let busy = false;
 
 const imageAnalysisCache = new Map();
 const textVectorCache = new Map();
+const featureDrafts = new Map();
+
+const FEATURE_DRAFT_LIMIT = 64;
+
+function csrfToken() {
+  return (
+    document.querySelector('meta[name="csrf-token"]')?.content || ""
+  );
+}
 
 const zh = {
   loadingModels: "正在加载视觉与文本 AI 模型……",
   fetching: "正在获取候选招领记录……",
   done: "多模态重排完成。分数是实验性排序指标，不是物品相同的概率。",
   noCandidates: "没有可用的候选招领记录。",
-  truncated: "当前招领记录较多，本次只对规则预筛选的前 30 条候选进行 AI 重排。",
+  truncated: "本次保留规则前 30 条，另外从语义前 10 条中补充未重复的物品。",
   imageUnavailable: "图片特征不可用，已按其他可用分数降级计算。",
   noImage: "无图片",
   fused: "融合分数",
@@ -613,6 +622,10 @@ async function semanticTextScore(lost, found, extractor) {
 
   let nameRaw = null;
   let descriptionRaw = null;
+  let nameVectorA = null;
+  let nameVectorB = null;
+  let descriptionVectorA = null;
+  let descriptionVectorB = null;
 
   // 比较物品名称
   if (lost.item_name && found.item_name) {
@@ -626,6 +639,8 @@ async function semanticTextScore(lost, found, extractor) {
       extractor
     );
 
+    nameVectorA = a;
+    nameVectorB = b;
     nameRaw = cosine(a, b);
 
     const score = scaleSimilarity(
@@ -651,6 +666,8 @@ async function semanticTextScore(lost, found, extractor) {
       extractor
     );
 
+    descriptionVectorA = a;
+    descriptionVectorB = b;
     descriptionRaw = cosine(a, b);
 
     const score = scaleSimilarity(
@@ -668,7 +685,11 @@ async function semanticTextScore(lost, found, extractor) {
     return {
       score: null,
       nameRaw,
-      descriptionRaw
+      descriptionRaw,
+      nameVectorA,
+      nameVectorB,
+      descriptionVectorA,
+      descriptionVectorB
     };
   }
 
@@ -685,7 +706,11 @@ async function semanticTextScore(lost, found, extractor) {
   return {
     score,
     nameRaw,
-    descriptionRaw
+    descriptionRaw,
+    nameVectorA,
+    nameVectorB,
+    descriptionVectorA,
+    descriptionVectorB
   };
 }
 
@@ -743,6 +768,61 @@ function addMetric(parent, labelText, value) {
   parent.appendChild(row);
 }
 
+async function sendEvent(token, fields = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch("/api/match-event", {
+      method:"POST",signal:controller.signal,
+      headers:{"Content-Type":"application/json","X-CSRF-Token":csrfToken()},
+      body:JSON.stringify({token,...fields})
+    });
+    if (!response.ok) throw new Error((await response.json().catch(()=>({}))).error || "请刷新后重试");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function addVote(card, response, candidate) {
+  if (!response.event_token) return;
+  const box = document.createElement("div");
+  box.className = "svc-vote";
+  const status = document.createElement("small");
+  status.setAttribute("role","status");
+  status.textContent = response.can_feedback ? "这两条记录是同一件物品吗？" : "验证查询物品的管理码后可反馈";
+  box.append(status);
+  card.append(box);
+  if (!response.can_feedback) {
+    const link = document.createElement("a");
+    link.href = "/manage?kind="+response.query_kind+"&item_id="+response.query.id;
+    link.textContent = "验证我的发布";
+    box.append(link);
+    return;
+  }
+  for (const matched of [true,false]) {
+    const btn = document.createElement("button");
+    btn.className = "btn btn-secondary btn-small";
+    btn.type = "button";
+    btn.textContent = matched ? "是同一件" : "不是这件";
+    btn.setAttribute("aria-pressed","false");
+    btn.onclick = async () => {
+      const buttons=box.querySelectorAll("button");
+      buttons.forEach(b=>b.disabled=true);
+      status.textContent="正在保存…";
+      try {
+        await sendEvent(response.event_token,{candidate_id:candidate.id,matched});
+        buttons.forEach(b=>b.setAttribute("aria-pressed",String(b===btn)));
+        status.textContent="已记录，可更改。认领需另行申请核验。";
+      } catch(err) {
+        status.textContent=err.name==="AbortError"?"连接超时，请重试":err.message;
+      } finally {
+        buttons.forEach(b=>b.disabled=false);
+      }
+    };
+    box.append(btn);
+  }
+}
+
 function renderResults(container, ranked, response) {
   container.replaceChildren();
   container.classList.remove("hidden");
@@ -757,10 +837,33 @@ function renderResults(container, ranked, response) {
     "分数是实验性排序指标，不是物品相同的概率。视觉分以 DINOv2 局部块匹配为主，并结合颜色证据；置信不足时会标为“弱”且不参与融合。";
   container.appendChild(note);
 
+  const cache = response.feature_cache;
+  const cacheNote = document.createElement("p");
+  cacheNote.className = "ai-match-note";
+  if (cache?.available) {
+    cacheNote.textContent =
+      "特征缓存已启用：查询项" +
+      (cache.query_cached ? "已命中" : "未命中") +
+      "，候选命中 " +
+      cache.candidate_cached +
+      "/" +
+      response.candidates.length +
+      (cache.semantic_added
+        ? "，语义补充 " + cache.semantic_added + " 条"
+        : "") +
+      "，复用文本评分 " + (cache.text_reused || 0) + " 条。图片局部特征仍在本机比较。";
+  } else {
+    cacheNote.textContent =
+      cache?.writable
+        ? "这件物品暂无有效缓存，将实时计算并保存可用特征。"
+        : "特征服务暂不可用，已切换为实时计算。";
+  }
+  container.appendChild(cacheNote);
+
   if (response.truncated) {
     const limited = document.createElement("p");
     limited.className = "ai-match-note";
-    limited.textContent = zh.truncated;
+    limited.textContent = zh.truncated + " 本次共比较 " + response.candidates.length + " 条。";
     container.appendChild(limited);
   }
 
@@ -782,10 +885,12 @@ function renderResults(container, ranked, response) {
       const image = document.createElement("img");
 
       image.src = candidate.image_url;
-      image.alt = candidate.item_name || "招领物品";
+      image.alt =
+        candidate.item_name ||
+        (response.candidate_kind === "lost" ? "失物" : "招领") + "物品";
       image.loading = "lazy";
 
-      image.onerror = () => image.remove();
+      image.decoding = "async";
 
       card.appendChild(image);
     }
@@ -889,16 +994,120 @@ function renderResults(container, ranked, response) {
     const link = document.createElement("a");
     link.className = "btn btn-primary btn-small mt-12";
     link.href = candidate.detail_url;
-    link.textContent = zh.detail;
+    link.textContent =
+      "查看" +
+      (response.candidate_kind === "lost" ? "失物" : "招领") +
+      "详情";
 
     card.appendChild(link);
+    addVote(card,response,candidate);
     list.appendChild(card);
   });
 
   container.appendChild(list);
 }
 
-async function scoreCandidate(lost, candidate, models) {
+function rememberFeatureDraft(item, kind, ticket, analysis, nameVector, descriptionVector) {
+  if (!item || !kind || !ticket || !item.id) return;
+  if (item.text_cached && (item.image_cached || !item.image_url)) return;
+  if (item.image_cached) analysis = null;
+  if (item.text_cached) {
+    nameVector = null;
+    descriptionVector = null;
+  }
+
+  const numericId = Number(item.id);
+  if (!Number.isFinite(numericId) || numericId <= 0) return;
+
+  const draft = {
+    item_kind: kind,
+    item_id: numericId,
+    feature_ticket: String(ticket)
+  };
+
+  if (analysis?.cls?.length) {
+    draft.image_embedding = Array.from(analysis.cls);
+  }
+
+  if (analysis?.color) {
+    const histogram = Array.from(analysis.color.histogram || []);
+    const chroma = Number(analysis.color.chromaFraction);
+    if (histogram.length === 12 && Number.isFinite(chroma)) {
+      draft.color_features = {
+        bins: histogram,
+        chroma_fraction: chroma
+      };
+    }
+  }
+
+  if (nameVector?.length) draft.name_embedding = Array.from(nameVector);
+  if (descriptionVector?.length) {
+    draft.description_embedding = Array.from(descriptionVector);
+  }
+
+  if (
+    !draft.image_embedding &&
+    !draft.name_embedding &&
+    !draft.description_embedding
+  ) {
+    return;
+  }
+
+  const key = `${kind}:${numericId}`;
+  if (!featureDrafts.has(key) && featureDrafts.size >= FEATURE_DRAFT_LIMIT) {
+    return;
+  }
+  featureDrafts.set(key, {...featureDrafts.get(key), ...draft});
+}
+
+async function flushFeatureDrafts() {
+  const drafts = Array.from(featureDrafts.values());
+  featureDrafts.clear();
+  if (!drafts.length) {
+    return { saved: 0, rejected: [], attempted: 0 };
+  }
+
+  let saved = 0;
+  let attempted = 0;
+  const rejected = [];
+
+  for (let i = 0; i < drafts.length; i += 8) {
+    const batch = drafts.slice(i, i + 8);
+    attempted += batch.length;
+
+    try {
+      const response = await fetch("/api/features", {
+        method: "POST",
+        signal: AbortSignal.timeout(13000),
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken()
+        },
+        body: JSON.stringify({ items: batch })
+      });
+      const body = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        if (Array.isArray(body.rejected)) rejected.push(...body.rejected);
+        else rejected.push(`http_${response.status}`);
+        continue;
+      }
+
+      saved += Number(body.saved) || 0;
+      if (Array.isArray(body.rejected)) rejected.push(...body.rejected);
+    } catch (error) {
+      console.warn("特征缓存写回失败：", error);
+      rejected.push("network");
+    }
+  }
+
+  return { saved, rejected, attempted };
+}
+
+async function scoreCandidate(query, candidate, models, context = {}) {
+  const queryKind = context.queryKind || "lost";
+  const candidateKind = context.candidateKind || "found";
+
   let textScore = null;
   let nameRaw = null;
   let descriptionRaw = null;
@@ -906,16 +1115,21 @@ async function scoreCandidate(lost, candidate, models) {
   let visualRaw = null;
   let visualUsed = false;
   let visualDetails = null;
+  let semantic = null;
+  let queryAnalysis = null;
+  let candidateAnalysis = null;
   let textReason = models.text ? "没有可比较的名称或描述" : "文本模型加载失败";
-  let visualReason = !lost.image_url ? "失物未提供图片"
-    : !candidate.image_url ? "招领未提供图片"
+  let visualReason = !query.image_url ? "查询项未提供图片"
+    : !candidate.image_url ? "候选未提供图片"
     : !models.image ? "视觉模型加载失败" : "图片特征无有效相似度";
 
-  // 文本语义模型
-  if (models.text) {
+  // Reuse server-side similarity computed from current item embeddings only.
+  if (Number.isFinite(candidate.cached_text_score)) {
+    textScore = candidate.cached_text_score;
+  } else if (models.text) {
     try {
-      const semantic = await semanticTextScore(
-        lost,
+      semantic = await semanticTextScore(
+        query,
         candidate,
         models.text
       );
@@ -936,24 +1150,24 @@ async function scoreCandidate(lost, candidate, models) {
   // 视觉模型
   if (
     models.image &&
-    lost.image_url &&
+    query.image_url &&
     candidate.image_url
   ) {
     try {
-      const lostAnalysis = await getImageAnalysis(
-        lost.image_url,
+      queryAnalysis = await getImageAnalysis(
+        query.image_url,
         models.image
       );
 
-      const foundAnalysis = await getImageAnalysis(
+      candidateAnalysis = await getImageAnalysis(
         candidate.image_url,
         models.image
       );
 
       const visual = compareImageAnalyses(
-        lostAnalysis,
-        foundAnalysis,
-        lost.color
+        queryAnalysis,
+        candidateAnalysis,
+        query.color
       );
 
       visualRaw = visual.raw;
@@ -978,6 +1192,24 @@ async function scoreCandidate(lost, candidate, models) {
       );
     }
   }
+
+  // 只缓存“物品自己的特征”，不保存匹配结果；服务端会校验票据与来源哈希。
+  rememberFeatureDraft(
+    query,
+    queryKind,
+    query.feature_ticket,
+    queryAnalysis,
+    semantic?.nameVectorA,
+    semantic?.descriptionVectorA
+  );
+  rememberFeatureDraft(
+    candidate,
+    candidateKind,
+    candidate.feature_ticket,
+    candidateAnalysis,
+    semantic?.nameVectorB,
+    semantic?.descriptionVectorB
+  );
 
   const fused = fuse(
     candidate.attribute_score,
@@ -1031,45 +1263,32 @@ async function runForButton(button) {
     let payload = null;
     let lastApiError = null;
 
-    // Supabase 偶尔会在 15 秒左右超时；服务端已加重试，前端再兜底重试两次，
-    // 避免把一次慢查询误报成“失物不存在”而中断整次匹配。
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const response = await fetch(
-          button.dataset.apiUrl,
-          {
-            headers: {
-              Accept: "application/json"
-            }
-          }
-        );
-
-        const body = await response.json().catch(() => ({}));
-
-        if (response.ok) {
-          payload = body;
-          break;
-        }
-
-        lastApiError = new Error(
-          body.error ||
-          ("候选请求失败：" + response.status)
-        );
-
-        if (response.status < 500 && response.status !== 404) {
-          break;
-        }
-      } catch (error) {
-        lastApiError = error;
-      }
-
-      if (attempt < 2) {
-        await new Promise(resolve => setTimeout(resolve, 1500));
-      }
+    const control = new AbortController();
+    const deadline = setTimeout(() => control.abort(), 34000);
+    try {
+      const response = await fetch(button.dataset.apiUrl, {
+        signal:control.signal,headers:{Accept:"application/json"}
+      });
+      const body = await response.json().catch(()=>({}));
+      if (response.ok) payload = body;
+      else lastApiError = new Error(body.error || "候选请求未完成，请重试");
+    } catch (error) {
+      lastApiError = new Error(error.name==="AbortError" ? "候选查询超时，请稍后重试" : "网络不可用，请检查连接后重试");
+    } finally {
+      clearTimeout(deadline);
     }
 
     if (!payload) {
       throw lastApiError || new Error("候选请求失败");
+    }
+
+    const query = payload.query || payload.lost || payload.found;
+    const queryKind = payload.query_kind || (payload.lost ? "lost" : "found");
+    const candidateKind =
+      payload.candidate_kind || (queryKind === "lost" ? "found" : "lost");
+
+    if (!query) {
+      throw new Error("候选响应缺少查询物品信息");
     }
 
     if (!payload.candidates?.length) {
@@ -1086,11 +1305,12 @@ async function runForButton(button) {
       status.textContent = zh.loadingModels;
     }
 
-    // 同时加载两个浏览器模型
+    const needsText = payload.candidates.some(c => !Number.isFinite(c.cached_text_score));
+    const needsImage = query.image_url && payload.candidates.some(c => c.image_url);
     const [imageResult, textResult] =
       await Promise.allSettled([
-        getImagePipeline(),
-        getTextPipeline()
+        needsImage ? getImagePipeline() : null,
+        needsText ? getTextPipeline() : null
       ]);
 
     const loadErrors = [];
@@ -1113,7 +1333,8 @@ async function runForButton(button) {
         : null
     };
 
-    if (!models.image && !models.text) {
+    if (!models.image && !models.text &&
+        !payload.candidates.some(c => Number.isFinite(c.cached_text_score))) {
       throw new Error(
         "视觉和文本模型都加载失败。" + loadErrors.join("；")
       );
@@ -1133,9 +1354,13 @@ async function runForButton(button) {
 
       ranked.push(
         await scoreCandidate(
-          payload.lost,
+          query,
           payload.candidates[i],
-          models
+          models,
+          {
+            queryKind,
+            candidateKind
+          }
         )
       );
     }
@@ -1148,6 +1373,20 @@ async function runForButton(button) {
     );
 
     renderResults(container, ranked, payload);
+
+    if (payload.event_token && ranked.some(x=>x.text_score!==null || x.visual_score!==null)) {
+      sendEvent(payload.event_token).catch(()=>console.warn("本次匹配未计入统计"));
+    }
+    // Cache writes after ranking must not block the next interaction.
+    const cacheNote = document.createElement("p");
+    cacheNote.className="ai-match-note";
+    container.append(cacheNote);
+    if (!payload.feature_cache?.writable) featureDrafts.clear();
+    flushFeatureDrafts().then(r=>{
+      if(r.attempted) cacheNote.textContent = r.saved===r.attempted
+        ? "本次已保存 "+r.saved+" 条物品特征"
+        : "部分特征未能保存，不影响本次结果。";
+    });
 
     const visualCount = ranked.filter(
       item => item.visual_score !== null
@@ -1164,7 +1403,6 @@ async function runForButton(button) {
     const messages = loadErrors.map(message => message.slice(0, 240));
     if (!textCount && models.text) messages.push("文本推理未得到有效分数，请查看结果卡片和控制台。");
     if (!visualCount && models.image) messages.push("视觉未得到有效分数，请检查双方图片及结果卡片。");
-
     if (status) {
       status.textContent =
         zh.done +
@@ -1191,6 +1429,12 @@ async function runForButton(button) {
       "。原有规则匹配结果仍然可用。";
 
     container.appendChild(errorBox);
+    const retry=document.createElement("button");
+    retry.type="button";
+    retry.className="btn btn-secondary btn-small";
+    retry.textContent="重新匹配";
+    retry.onclick=()=>button.click();
+    container.append(retry);
 
     if (status) {
       status.textContent =

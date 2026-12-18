@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}编辑发布{% endblock %}
+{% block content %}
+<div class="editor svc"><div class="page-heading"><h1>编辑发布</h1><span class="badge">#{{item.id}}</span></div>
+<form class="panel form-grid" method="post" enctype="multipart/form-data">
+<input type="hidden" name="csrf_token" value="{{csrf_token()}}">
+{% macro val(k) %}{{request.form.get(k,item.get(k) or '')}}{% endmacro %}
+<label class="full">物品名称<input required maxlength="80" name="item_name" value="{{val('item_name')}}"></label>
+<label>类别<select required name="category">{% for c in choices %}<option {% if c==request.form.get('category',item.category) %}selected{% endif %}>{{c}}</option>{% endfor %}</select></label>
+<label>颜色<input name="color" maxlength="30" value="{{val('color')}}"></label>
+<label>日期<input type="date" required name="event_date" value="{{request.form.get('event_date',item.event_date or '')[:10]}}"></label>
+<label>地点<input required name="location" maxlength="120" value="{{val('location')}}"></label>
+<label class="full">特征描述<textarea rows="4" name="description" maxlength="1500">{{val('description')}}</textarea></label>
+<label class="full">联系方式<input required name="contact" maxlength="120" value="{{val('contact')}}"></label>
+<div class="full svc-actions">
+{% if item.image_url %}<img width="96" height="76" src="{{item.image_url}}" alt="当前图片"><label class="toggle"><input type="checkbox" name="remove_photo" value="1">移除原图</label>{% endif %}
+<label>替换照片<input type="file" name="image" accept="image/jpeg,image/webp,image/png,image/gif"></label></div>
+<p class="help-text full">选择新图会替换原图。公开信息或联系方式变更后，原认领需重新核验。</p>
+<div class="full form-actions"><button class="btn btn-primary">保存修改</button><a href="{{manage}}">返回我的发布</a></div></form></div>
+{% endblock %}

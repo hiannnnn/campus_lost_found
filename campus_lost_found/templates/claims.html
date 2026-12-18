@@ -1,0 +1,21 @@
+{% if claims or claim_unavailable %}
+<section class="panel svc"><div class="panel-header"><h2>认领核验</h2><span class="badge">{{claims|length}} 条</span></div>
+{% if claim_unavailable %}<p role="alert">暂时无法读取全部核验信息，请稍后刷新。</p>{% endif %}
+{% for c in claims %}
+<article class="svc-case">
+<div class="svc-actions"><strong>{{'收到申请' if c.reviewer else '我的申请'}}</strong>
+<a href="{{url_for('detail',kind='lost',item_id=c.lost_id)}}">失物 #{{c.lost_id}}</a>
+<a href="{{url_for('detail',kind='found',item_id=c.found_id)}}">招领 #{{c.found_id}}</a>
+<span class="badge">{{dict(pending='待核验',approved='已通过',rejected='未通过',withdrawn='已撤回')[c.state]}}</span></div>
+{% if c.state=='pending' %}<p>{{c.proof}}</p>{% endif %}
+{% if c.shared_contact %}<p>对方联系方式 <strong>{{c.shared_contact}}</strong></p><small>请当面核对细节。交接完成后，请各自修改物品状态。</small>
+{% elif c.state=='approved' %}<p>信息已关闭或暂时不可用，联系方式未展示。</p>{% endif %}
+<form class="svc-actions" method="post" action="{{url_for('review_claim',claim_id=c.id)}}">
+<input type="hidden" name="csrf_token" value="{{csrf_token()}}">
+{% if c.reviewer and c.state=='pending' %}
+<button class="btn btn-primary btn-small" name="decision" value="approved" data-check="已核对未公开特征？通过后双方能查看联系方式。">核对通过，交换联系方式</button>
+<button class="btn btn-small" name="decision" value="rejected" data-check="确认未通过这条申请？">未通过</button>
+{% elif not c.reviewer and c.state in ['pending','approved'] %}
+<button class="btn btn-small" name="decision" value="withdrawn" data-check="确认撤回本次申请？">撤回申请</button>{% endif %}
+</form></article>
+{% endfor %}</section>{% endif %}

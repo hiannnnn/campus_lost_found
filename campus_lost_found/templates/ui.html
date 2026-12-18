@@ -17,7 +17,7 @@
 }[name] }}"/></svg>
 {%- endmacro %}
 {% macro photo(item) -%}
-<div class="photo">{{ icon('box') }}{% if item.image_url %}<img src="{{ item.image_url }}" alt="{{ item.item_name }}" loading="lazy" decoding="async">{% endif %}</div>
+<div class="photo">{{ icon('box') }}{% if item.image_url %}<img src="{{ thumb(item.image_url) }}" data-original="{{item.image_url}}" alt="{{ item.item_name }}" loading="lazy" decoding="async">{% endif %}</div>
 {%- endmacro %}
 {% macro card(item,kind) %}
 <a class="item {{kind}}" href="{{url_for('detail',kind=kind,item_id=item.id)}}">

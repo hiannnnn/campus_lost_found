@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% block title %}暂时无法连接{% endblock %}
+{% block content %}<section class="panel empty-box"><h1>连接暂时中断</h1><p>{{message}}</p>
+{% if request.method=='GET' %}<a class="btn btn-primary" href="{{request.full_path}}">重新加载</a>{% else %}<p>请先查看“我的发布”，确认提交结果后再重试。</p><a class="btn btn-primary" href="{{manage}}">我的发布</a>{% endif %}
+<a class="btn" href="{{home}}">回首页</a></section>{% endblock %}

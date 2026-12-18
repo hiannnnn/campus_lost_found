@@ -1,19 +1,22 @@
 
 import os
+import sys
+import campus_service as service
 import secrets
 import hashlib
 import hmac
+import math
 import tempfile
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from io import BytesIO
-from threading import Lock
+from threading import Lock, Thread
 from time import sleep, time
 
 import requests
 
 from flask import (
-    Flask,
+    Flask, g, has_request_context,
     abort,
     render_template,
     request,
@@ -121,6 +124,32 @@ if not SECRET_KEY:
             "SECRET_KEY 未配置：请在部署环境变量中设置强随机 SECRET_KEY。"
         )
     SECRET_KEY = secrets.token_hex(32)
+
+FEATURE_TICKET_SECRET = (
+    os.environ.get("FEATURE_TICKET_SECRET") or ""
+).strip() or SECRET_KEY
+
+# 阶段一：动态特征缓存 / 双通道检索 / 站内通知（不改变原业务表结构）
+FEATURE_TABLE = "item_features"
+NOTIFICATION_TABLE = "notifications"
+FEATURE_MODEL_VERSION = "dinov2-small+minilm-l12+letterbox224+v1"
+FEATURE_VECTOR_DIM = 384
+FEATURE_BATCH_LIMIT = 8
+FEATURE_TICKET_TTL = 900
+FEATURE_TEXT_LOW = 0.55
+FEATURE_TEXT_HIGH = 0.95
+FEATURE_VISION_LOW = 0.20
+FEATURE_VISION_HIGH = 0.85
+NOTIFY_THRESHOLD = 55.0
+NOTIFY_CANDIDATE_OWNERS = 10
+NOTIFY_NEW_OWNER = 3
+FEATURE_SELECT_BASE = (
+    "item_kind,item_id,source_hash,feature_status,model_version,"
+    "text_model,text_dim,name_embedding,description_embedding,vision_dim"
+)
+FEATURE_SELECT_WITH_IMAGE = (
+    FEATURE_SELECT_BASE + ",vision_model,image_embedding"
+)
 
 ALLOWED_EXTENSIONS = {
     "png", "jpg", "jpeg", "gif", "webp"
@@ -285,7 +314,7 @@ def add_security_headers(response):
             "max-age=31536000; includeSubDomains",
         )
 
-    if request.path.startswith("/admin"):
+    if request.path.startswith(("/admin", "/manage", "/detail/", "/api/", "/publish/", "/claims/")):
         response.headers["Cache-Control"] = "no-store"
 
     return response
@@ -594,6 +623,16 @@ def remember_owned_item(kind, item_id, manage_code):
 
     session["owned_items"] = owned[-20:]
 
+    # 仅存“类型:ID”用于读取“我的发布”与站内通知；管理权限仍以摘要为准。
+    refs = [
+        ref for ref in (session.get("owned_refs") or [])
+        if isinstance(ref, str)
+    ]
+    ref = f"{kind}:{int(item_id)}"
+    if ref not in refs:
+        refs.append(ref)
+    session["owned_refs"] = refs[-20:]
+
 
 def owns_item(kind, item_id, manage_code):
     if not manage_code:
@@ -601,6 +640,100 @@ def owns_item(kind, item_id, manage_code):
 
     digest = manage_code_digest(kind, item_id, manage_code)
     return digest in (session.get("owned_items") or [])
+
+
+def owned_item_refs():
+    """返回当前会话已确认管理权限的 (kind, item_id) 列表。"""
+    result = []
+    for ref in (session.get("owned_refs") or [])[-20:]:
+        if not isinstance(ref, str) or ":" not in ref:
+            continue
+        kind, raw_id = ref.split(":", 1)
+        if kind in {"lost", "found"} and raw_id.isdigit():
+            result.append((kind, int(raw_id)))
+    return result
+
+
+def get_owned_items():
+    """“我的发布”：只读取当前会话确认过的记录（不暴露联系方式给模板之外）。"""
+    items = []
+    refs = owned_item_refs()
+    for kind in ("lost","found"):
+        ids = [str(i) for k,i in refs if k==kind]
+        if not ids:
+            continue
+        rows = sb_select(get_table_name(kind),{"id":"in.("+",".join(ids)+")","order":"id.desc"})
+        for item in rows:
+            if not owns_item(kind,item["id"],item.get("manage_code")):
+                continue
+            view = dict(item)
+            view.pop("manage_code",None)
+            items.append({"kind":kind,"item":view})
+    return items
+
+
+def get_inbox(posts):
+    """读取当前会话“我的发布”对应的站内通知，并挂接候选物品摘要。"""
+    rows_by_id = {}
+    for kind in ("lost","found"):
+        ids=[str(r["item"]["id"]) for r in posts if r["kind"]==kind and service.active(r["item"])]
+        if not ids:
+            continue
+        found=sb_select_safe(NOTIFICATION_TABLE,{
+            "recipient_kind":"eq."+kind,"recipient_item_id":"in.("+",".join(ids)+")",
+            "order":"id.desc","limit":"80"})
+        if found is None:
+            g.inbox_unavailable=True
+        for row in found or []:
+            rows_by_id[row["id"]]=row
+    rows = sorted(
+        rows_by_id.values(),
+        key=lambda row: (str(row.get("created_at") or ""), row.get("id") or 0),
+        reverse=True,
+    )[:80]
+    if not rows:
+        return []
+
+    wanted = {"lost": set(), "found": set()}
+    for row in rows:
+        kind = row.get("candidate_kind")
+        raw_id = row.get("candidate_id")
+        if kind in wanted and str(raw_id).isdigit():
+            wanted[kind].add(int(raw_id))
+
+    candidates = {}
+    for kind, ids in wanted.items():
+        if not ids:
+            continue
+        found = sb_select(
+            get_table_name(kind),
+            {
+                "select": "id,item_name,status,location,category,event_date,image_url",
+                "id": f"in.({','.join(str(i) for i in sorted(ids))})",
+            },
+        )
+        for item in found:
+            candidates[f"{kind}:{item.get('id')}"] = item
+
+    for row in rows:
+        key = f"{row.get('candidate_kind')}:{row.get('candidate_id')}"
+        row["candidate"] = candidates.get(key)
+        row["is_unread"] = not row.get("read_at")
+        row["recipient"] = f"{row.get('recipient_kind')}:{row.get('recipient_item_id')}"
+    return [row for row in rows if service.active(row.get("candidate"))]
+
+
+def manage_context(**extra):
+    """“我的发布”页面统一上下文（保留已有变量，附加我的发布与收件箱）。"""
+    posts = verified_posts()
+    context = {
+        "owned_items": posts,
+        "notifications": get_inbox(posts),
+        "inbox_unavailable":getattr(g,"inbox_unavailable",False),
+        **service_context(posts),
+    }
+    context.update(extra)
+    return context
 
 
 def admin_credentials_configured():
@@ -704,52 +837,14 @@ def handle_response(response):
         return None
 
 
-def sb_select(table, params=None, attempts=2, timeout=30):
-    if not check_supabase_config():
-        print("Supabase config missing.")
-        return []
-
-    url = f"{SUPABASE_URL}/rest/v1/{table}"
-
-    query = {"select": "*"}
-
-    if params:
-        query.update(params)
-
-    for attempt in range(attempts):
-        try:
-            response = requests.get(
-                url,
-                headers=get_headers(),
-                params=query,
-                timeout=timeout,
-            )
-        except requests.RequestException as exc:
-            print("Supabase select request failed:", exc)
-
-            if attempt + 1 < attempts:
-                sleep(0.8)
-                continue
-
-            return []
-
-        if response.status_code >= 400:
-            print(
-                "Supabase select error:",
-                response.status_code,
-                response.text[:300],
-            )
-
-            if attempt + 1 < attempts:
-                sleep(0.8)
-                continue
-
-            return []
-
-        result = handle_response(response)
-
-        return result if isinstance(result, list) else []
-
+def sb_select(table, params=None, attempts=1, timeout=10):
+    # A failed read must not look like a missing item or an empty inbox.
+    for _ in range(attempts):
+        rows = sb_select_safe(table,params,timeout=timeout)
+        if rows is not None:
+            return rows
+    if has_request_context():
+        abort(503)
     return []
 
 
@@ -843,6 +938,135 @@ def sb_delete(table, item_id):
     return True
 
 
+def sb_select_safe(table, params=None, timeout=6):
+    """同 sb_select，但区分“表不存在/请求失败”(None) 与“无记录”([])。"""
+    if not check_supabase_config():
+        return None
+
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    query = {"select": "*"}
+    if params:
+        query.update(params)
+
+    try:
+        response = requests.get(
+            url,
+            headers=get_headers(),
+            params=query,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        print("Supabase safe select request failed:", exc)
+        return None
+
+    if response.status_code >= 400:
+        return None
+
+    try:
+        result = response.json()
+    except ValueError:
+        return None
+
+    return result if isinstance(result, list) else None
+
+
+def sb_upsert(table, rows, on_conflict=None, timeout=25):
+    """幂等 UPSERT；表不存在或失败时返回 False。"""
+    if not check_supabase_config():
+        return False
+
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    headers = get_headers()
+    headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
+    params = {"on_conflict": on_conflict} if on_conflict else None
+
+    try:
+        response = requests.post(
+            url,
+            headers=headers,
+            params=params,
+            json=rows,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        print("Supabase upsert request failed:", exc)
+        return False
+
+    if response.status_code >= 400:
+        print(
+            "Supabase upsert error:",
+            response.status_code,
+            response.text[:300],
+        )
+        return False
+    return True
+
+
+def sb_insert_ignore(table, data, timeout=15):
+    """INSERT ... ON CONFLICT DO NOTHING；用于通知防重。"""
+    if not check_supabase_config():
+        return False
+
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    headers = get_headers()
+    headers["Prefer"] = "resolution=ignore-duplicates,return=minimal"
+
+    try:
+        response = requests.post(
+            url,
+            headers=headers,
+            params={"on_conflict":"dedupe_key"} if table==NOTIFICATION_TABLE else None,
+            json=data,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        print("Supabase ignore-insert request failed:", exc)
+        return False
+
+    return response.status_code < 400
+
+
+def sb_update_where(table, params, data, timeout=15):
+    """按条件批量更新；用于标记已读。"""
+    if not check_supabase_config():
+        return False
+
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    try:
+        response = requests.patch(
+            url,
+            headers={**get_headers(),"Prefer":"return=representation"},
+            params=params,
+            json=data,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        print("Supabase conditional update failed:", exc)
+        return False
+    if response.status_code >= 400:
+        return False
+    # "Read all" also succeeds when there are no remaining unread rows.
+    return table == NOTIFICATION_TABLE or bool(handle_response(response))
+
+
+def sb_delete_where(table, params, timeout=15):
+    """按条件删除；表不存在时静默失败。"""
+    if not check_supabase_config():
+        return False
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    try:
+        response = requests.delete(
+            url,
+            headers=get_headers(),
+            params=params,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        print("Supabase conditional delete failed:", exc)
+        return False
+    return response.status_code < 400
+
+
 def get_item_by_id(table, item_id):
     rows = sb_select(
         table,
@@ -899,6 +1123,10 @@ def compress_image(
     quality=78,
 ):
     image = Image.open(file_storage)
+    if image.format not in ("JPEG","PNG","GIF","WEBP") or image.width * image.height > 16000000:
+        raise ValueError("invalid or oversized photo")
+    if image.format=="JPEG":
+        image.draft("RGB",max_size)
     image = ImageOps.exif_transpose(image)
 
     if image.mode not in ("RGB", "L"):
@@ -933,15 +1161,7 @@ def upload_image_to_supabase(file_storage):
     if not allowed_file(file_storage.filename):
         return ""
 
-    filename = secure_filename(file_storage.filename)
-    name_without_ext = filename.rsplit(".", 1)[0] or "image"
-
-    unique_name = (
-        f"{datetime.now().strftime('%Y%m%d%H%M%S%f')}_"
-        f"{name_without_ext}.jpg"
-    )
-
-    storage_path = f"items/{unique_name}"
+    storage_path = "items/sw2_" + secrets.token_hex(16) + ".jpg"
 
     try:
         compressed_file = compress_image(file_storage)
@@ -979,10 +1199,15 @@ def upload_image_to_supabase(file_storage):
         )
         return ""
 
-    return (
-        f"{SUPABASE_URL}/storage/v1/object/public/"
-        f"{SUPABASE_BUCKET}/{storage_path}"
-    )
+    public = f"{SUPABASE_URL}/storage/v1/object/public/{SUPABASE_BUCKET}/"
+    try:
+        small = compress_image(BytesIO(compressed_file.getvalue()),(360,360),72)
+        result = requests.post(upload_url[:-4]+"_sm.jpg",headers=headers,data=small.getvalue(),timeout=6)
+        if result.status_code>=400:
+            app.logger.warning("Thumbnail unavailable, falling back to original")
+    except (requests.RequestException,OSError,ValueError):
+        app.logger.warning("Thumbnail unavailable, falling back to original")
+    return public + storage_path
 
 
 # ============================================================
@@ -1355,6 +1580,7 @@ def filter_admin_comments(comments, keyword):
 # ============================================================
 
 AI_CANDIDATE_LIMIT = 30
+SEMANTIC_EXTRA_LIMIT = 10
 
 
 def ai_attribute_score(lost, found):
@@ -1472,56 +1698,476 @@ def ai_item_payload(item, kind):
     }
 
 
-@app.route("/api/ai-match/<lost_id>")
-def ai_match_candidates(lost_id):
-    """返回候选招领数据，由浏览器端执行模型推理。"""
-    if not rate_limit(f"ai_match:{get_client_ip()}", 30, 60):
-        return jsonify({
-            "error": "Too many requests. Please retry later.",
-        }), 429
-
-    if not check_supabase_config():
-        return jsonify({
-            "error": "Supabase configuration is missing.",
-        }), 503
-
-    lost = get_item_by_id("lost_items", lost_id)
-
-    if not lost or lost.get("status") == "已找回":
-        return jsonify({
-            "error": "Lost item was not found or is already resolved.",
-        }), 404
-
-    found_items = sb_select(
-        "found_items",
-        {"order": "id.desc"},
+def is_visible_item(item, real=False):
+    """real=True 时过滤模拟数据；供匹配接口与页面共用。"""
+    if not real:
+        return True
+    return not (
+        str(item.get("location") or "").startswith("模拟·")
+        or "/items/pods-cn-" in str(item.get("image_url") or "")
     )
 
-    found_items = [
-        item for item in found_items
-        if item.get("status") != "已认领" and visible_record(item)
+
+# ------------------------------------------------------------
+# 8.1 特征表：票据、向量校验、读写
+# ------------------------------------------------------------
+
+def _item_key(kind, item_id):
+    return f"{kind}:{int(item_id)}"
+
+
+def _source_hash(item):
+    fields = (
+        "item_name",
+        "category",
+        "color",
+        "event_date",
+        "location",
+        "description",
+        "image_url",
+    )
+    # Same canonical representation as the phase-one backfill script.
+    raw = "\x1f".join(str(item.get(field) or "").strip() for field in (*fields, "image_filename"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _issue_feature_ticket(kind, item_id, source_hash, ttl=FEATURE_TICKET_TTL):
+    expires = int(time()) + ttl
+    message = f"{kind}:{int(item_id)}:{source_hash}:{expires}"
+    signature = hmac.new(
+        FEATURE_TICKET_SECRET.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{expires}.{signature}"
+
+
+def _verify_feature_ticket(kind, item_id, source_hash, ticket):
+    try:
+        expires_raw, signature = str(ticket or "").split(".", 1)
+        expires = int(expires_raw)
+    except (TypeError, ValueError):
+        return False
+    if expires < int(time()):
+        return False
+    message = f"{kind}:{int(item_id)}:{source_hash}:{expires}"
+    expected = hmac.new(
+        FEATURE_TICKET_SECRET.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+def _clean_vector(value, expected=FEATURE_VECTOR_DIM):
+    if not isinstance(value, list) or len(value) != expected:
+        return None
+    cleaned = []
+    total = 0.0
+    for raw in value:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        number = float(raw)
+        if not math.isfinite(number) or abs(number) > 1e4:
+            return None
+        cleaned.append(number)
+        total += number * number
+    if total <= 1e-12:
+        return None
+    norm = math.sqrt(total)
+    return [round(number / norm, 6) for number in cleaned]
+
+
+def _clean_color_features(value):
+    if not isinstance(value, dict):
+        return None
+    # SQL 设计稿统一使用 bins；同时兼容旧的 histogram 字段名。
+    histogram = value.get("bins")
+    if histogram is None:
+        histogram = value.get("histogram")
+    chroma = value.get("chroma_fraction")
+    if not isinstance(histogram, list) or len(histogram) != 12:
+        return None
+    bins = []
+    for raw in histogram:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        number = float(raw)
+        if not math.isfinite(number) or number < 0 or number > 1:
+            return None
+        bins.append(round(number, 6))
+    if isinstance(chroma, bool) or not isinstance(chroma, (int, float)):
+        return None
+    chroma = float(chroma)
+    if not math.isfinite(chroma) or chroma < 0 or chroma > 1:
+        return None
+    return {"bins": bins, "chroma_fraction": round(chroma, 6)}
+
+
+def _feature_attributes(item):
+    return {
+        "item_name": (item.get("item_name") or "")[:80],
+        "category": (item.get("category") or "")[:40],
+        "color": (item.get("color") or "")[:30],
+        "color_family": _color_family(item.get("color")),
+        "item_type": infer_item_type(item),
+        "brand": infer_brand(item),
+        "location_norm": comparable_location(item.get("location")),
+        "event_date": item.get("event_date") or "",
+    }
+
+
+def _feature_row_from_payload(raw, item):
+    """校验浏览器回传特征并生成 item_features 行；不信任客户端属性/哈希。"""
+    if not isinstance(raw, dict):
+        return None, "invalid_payload"
+    kind = raw.get("item_kind")
+    raw_id = raw.get("item_id")
+    if kind not in {"lost", "found"} or not str(raw_id).isdigit():
+        return None, "invalid_identity"
+    if raw.get("model_version") not in (None, FEATURE_MODEL_VERSION):
+        return None, "model_version_mismatch"
+
+    source_hash = _source_hash(item)
+    if raw.get("source_hash") not in (None, source_hash):
+        return None, "stale_source"
+    if not _verify_feature_ticket(
+        kind, int(raw_id), source_hash, raw.get("feature_ticket")
+    ):
+        return None, "invalid_ticket"
+
+    image_embedding = _clean_vector(raw.get("image_embedding"))
+    name_embedding = _clean_vector(raw.get("name_embedding"))
+    description_embedding = _clean_vector(raw.get("description_embedding"))
+    color_features = _clean_color_features(raw.get("color_features"))
+    if not (
+        image_embedding
+        or name_embedding
+        or description_embedding
+        or color_features
+    ):
+        return None, "no_features"
+
+    has_text = bool(name_embedding or description_embedding)
+    has_visual = bool(image_embedding)
+    now = now_str()
+    row = {
+        "item_kind": kind,
+        "item_id": int(raw_id),
+        "source_hash": source_hash,
+        "feature_status": "ready" if has_text and has_visual else "partial",
+        "model_version": FEATURE_MODEL_VERSION,
+        "vision_model": "Xenova/dinov2-small" if has_visual else None,
+        "vision_dim": FEATURE_VECTOR_DIM if has_visual else None,
+        "image_embedding": image_embedding,
+        "text_model": (
+            "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
+            if has_text else None
+        ),
+        "text_dim": FEATURE_VECTOR_DIM if has_text else None,
+        "name_embedding": name_embedding,
+        "description_embedding": description_embedding,
+        "color_features": color_features or {},
+        "attributes": _feature_attributes(item),
+        "ocr_text": None,
+        "error": None,
+        "last_attempt_at": now,
+        "updated_at": now,
+    }
+    return row, None
+
+
+def _feature_rows(kind, with_image=False):
+    select = FEATURE_SELECT_WITH_IMAGE if with_image else FEATURE_SELECT_BASE
+    return sb_select_safe(
+        FEATURE_TABLE,
+        {
+            "item_kind": f"eq.{kind}",
+            "select": select,
+            "order": "item_id.asc",
+        },
+    )
+
+
+def _get_feature(kind, item_id, with_image=False):
+    select = FEATURE_SELECT_WITH_IMAGE if with_image else FEATURE_SELECT_BASE
+    rows = sb_select_safe(
+        FEATURE_TABLE,
+        {
+            "item_kind": f"eq.{kind}",
+            "item_id": f"eq.{int(item_id)}",
+            "select": select,
+            "limit": "1",
+        },
+    )
+    return rows[0] if rows else None
+
+
+def _feature_usable(feature):
+    return bool(
+        feature
+        and feature.get("model_version") == FEATURE_MODEL_VERSION
+        and feature.get("feature_status") in {"ready", "partial"}
+    )
+
+
+def _current_feature(item, row):
+    if item and _feature_usable(row) and row.get("source_hash") == _source_hash(item):
+        return row
+    return None
+
+
+def _text_complete(item, row):
+    return bool(row and all(
+        not item.get(field) or len(row.get(column) or []) == FEATURE_VECTOR_DIM
+        for field, column in (("item_name", "name_embedding"), ("description", "description_embedding"))
+    ))
+
+
+def _cache_flags(item, row):
+    return {
+        "feature_cached": bool(row),
+        "text_cached": _text_complete(item, row),
+        "image_cached": bool(row and row.get("vision_dim") == FEATURE_VECTOR_DIM),
+    }
+
+
+def _batch_sources(items):
+    """Fetch at most eight objects per request, grouping reads by table."""
+    sources = {}
+    for kind in ("lost", "found"):
+        ids = {str(x.get("item_id")) for x in items if isinstance(x, dict)
+               and x.get("item_kind") == kind and str(x.get("item_id")).isascii()
+               and str(x.get("item_id")).isdigit() and len(str(x.get("item_id"))) <= 18}
+        if not ids:
+            continue
+        params = {"id": "in.(" + ",".join(sorted(ids)) + ")"}
+        for item in sb_select(get_table_name(kind), params):
+            sources[_item_key(kind, item["id"])] = item
+    return sources
+
+
+def _retain_cached_fields(rows):
+    # An image-only refresh must not erase the text embeddings, or vice versa.
+    for kind in ("lost", "found"):
+        partial = {r["item_id"]: r for r in rows if r["item_kind"] == kind and
+                   not (r["image_embedding"] and r["name_embedding"] and r["description_embedding"])}
+        if not partial:
+            continue
+        existing = sb_select_safe(FEATURE_TABLE, {
+            "item_kind": "eq." + kind,
+            "item_id": "in.(" + ",".join(map(str, partial)) + ")",
+            "select": FEATURE_SELECT_WITH_IMAGE + ",color_features,ocr_text",
+        })
+        if existing is None:
+            return False
+        for old in existing:
+            current = partial.get(int(old["item_id"]))
+            if not current or not _feature_usable(old) or old.get("source_hash") != current["source_hash"]:
+                continue
+            for key in ("name_embedding","description_embedding","image_embedding",
+                        "vision_model","text_model","text_dim","vision_dim","color_features","ocr_text"):
+                if not current[key] and old.get(key):
+                    current[key] = old[key]
+            if current["image_embedding"] and current["name_embedding"]:
+                current["feature_status"] = "ready"
+    return True
+
+
+@app.route("/api/features", methods=["POST"])
+def save_features():
+    """浏览器端计算完成后回写特征；只保存特征，不保存匹配结果。"""
+    if not rate_limit(f"features:{get_client_ip()}", 180, 60):
+        return jsonify({"error": "Too many requests."}), 429
+    if not check_supabase_config():
+        return jsonify({"error": "Supabase configuration is missing."}), 503
+
+    body = request.get_json(silent=True) or {}
+    items = body.get("items") if isinstance(body,dict) else None
+    if not isinstance(items, list) or not items or len(items) > FEATURE_BATCH_LIMIT:
+        return jsonify({"error": "Invalid feature batch."}), 400
+
+    rows = []
+    rejected = []
+    sources = _batch_sources(items)
+    for raw in items:
+        if not isinstance(raw, dict):
+            rejected.append("invalid_payload")
+            continue
+        kind = raw.get("item_kind")
+        raw_id = raw.get("item_id")
+        if kind not in ("lost", "found") or not str(raw_id).isascii() or not str(raw_id).isdigit() or len(str(raw_id))>18:
+            rejected.append("invalid_identity")
+            continue
+        item = sources.get(_item_key(kind, raw_id))
+        if not item:
+            rejected.append("item_missing")
+            continue
+        row, reason = _feature_row_from_payload(raw, item)
+        if row is None:
+            rejected.append(reason)
+            continue
+        rows.append(row)
+
+    if not rows:
+        return jsonify({"saved": 0, "rejected": rejected}), 200
+
+    saved = _retain_cached_fields(rows) and sb_upsert(FEATURE_TABLE, rows, on_conflict="item_kind,item_id")
+    if not saved:
+        return jsonify({
+            "error": "Feature store is unavailable.",
+            "saved": 0,
+            "rejected": rejected,
+        }), 503
+    return jsonify({"saved": len(rows), "rejected": rejected}), 200
+
+
+# ------------------------------------------------------------
+# 8.2 服务端轻量打分：属性 + 缓存文本 + 缓存全局视觉
+# ------------------------------------------------------------
+
+def _scale_similarity(value, low, high):
+    if high <= low:
+        return 0.0
+    return max(0.0, min(1.0, (value - low) / (high - low))) * 100.0
+
+
+def _cosine(left, right):
+    if (
+        not isinstance(left, list)
+        or not isinstance(right, list)
+        or len(left) != FEATURE_VECTOR_DIM
+        or len(right) != FEATURE_VECTOR_DIM
+    ):
+        return None
+    dot = 0.0
+    left_norm = 0.0
+    right_norm = 0.0
+    for a, b in zip(left, right):
+        if isinstance(a, bool) or isinstance(b, bool):
+            return None
+        if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
+            return None
+        fa = float(a)
+        fb = float(b)
+        if not math.isfinite(fa) or not math.isfinite(fb):
+            return None
+        dot += fa * fb
+        left_norm += fa * fa
+        right_norm += fb * fb
+    if left_norm <= 1e-12 or right_norm <= 1e-12:
+        return None
+    return max(-1.0, min(1.0, dot / math.sqrt(left_norm * right_norm)))
+
+
+def _text_similarity(query_feature, candidate_feature):
+    if not (_feature_usable(query_feature) and _feature_usable(candidate_feature)):
+        return None
+    parts = []
+    for key, weight in (
+        ("name_embedding", 0.65),
+        ("description_embedding", 0.35),
+    ):
+        raw = _cosine(query_feature.get(key), candidate_feature.get(key))
+        if raw is not None:
+            parts.append((
+                weight,
+                _scale_similarity(raw, FEATURE_TEXT_LOW, FEATURE_TEXT_HIGH),
+            ))
+    if not parts:
+        return None
+    return sum(weight * value for weight, value in parts) / sum(
+        weight for weight, _ in parts
+    )
+
+
+def _vision_similarity(query_feature, candidate_feature):
+    if not (_feature_usable(query_feature) and _feature_usable(candidate_feature)):
+        return None
+    raw = _cosine(
+        query_feature.get("image_embedding"),
+        candidate_feature.get("image_embedding"),
+    )
+    if raw is None:
+        return None
+    return _scale_similarity(raw, FEATURE_VISION_LOW, FEATURE_VISION_HIGH)
+
+
+def _match_score(query, candidate, query_feature, candidate_feature):
+    """规则/结构化分兜底；有缓存文本或全局视觉时用 V4 融合（缺失通道归一化）。"""
+    rule_score, rule_reasons = calc_match_score(query, candidate)
+    attribute, attribute_reasons = ai_attribute_score(query, candidate)
+    penalty, penalty_reasons = ai_conflict_penalties(query, candidate)
+    text = _text_similarity(query_feature, candidate_feature)
+    visual = _vision_similarity(query_feature, candidate_feature)
+
+    if text is None and visual is None:
+        return float(rule_score), rule_reasons
+
+    channels = []
+    if attribute is not None:
+        channels.append((0.40, attribute))
+    if text is not None:
+        channels.append((0.30, text))
+    if visual is not None:
+        channels.append((0.30, visual))
+    if not channels:
+        return float(rule_score), rule_reasons
+    base = sum(weight * value for weight, value in channels) / sum(
+        weight for weight, _ in channels
+    )
+    score = max(0.0, min(100.0, base - penalty))
+    return round(score, 2), attribute_reasons + penalty_reasons
+
+
+# ------------------------------------------------------------
+# 8.3 保留规则前 30，另加语义前 10 中未被规则选中的物品。
+# ------------------------------------------------------------
+
+def _resolved_status(kind):
+    return "已找回" if kind == "lost" else "已认领"
+
+
+def build_match_payload(kind, item_id, real=False, rank_mode="v4"):
+    query_table = get_table_name(kind)
+    query = get_item_by_id(query_table, item_id)
+    if not service.active(query):
+        return None
+    if real and not is_visible_item(query, True):
+        return None
+
+    candidate_kind = "found" if kind == "lost" else "lost"
+    candidate_table = get_table_name(candidate_kind)
+    candidates = sb_select(candidate_table, {"order": "id.desc"})
+    candidates = [
+        candidate for candidate in candidates
+        if candidate.get("status") != _resolved_status(candidate_kind)
+        and is_visible_item(candidate, real)
     ]
 
+    query_feature = _current_feature(query, _get_feature(kind, item_id))
+    candidate_rows = _feature_rows(candidate_kind)
+    current_items = {int(c["id"]): c for c in candidates}
+    feature_map = {}
+    for row in (candidate_rows or []):
+        if _current_feature(current_items.get(int(row["item_id"])), row):
+            feature_map[_item_key(candidate_kind, row.get("item_id"))] = row
+    feature_store_available = candidate_rows is not None
+
     scored = []
-
-    for found in found_items:
-        rule_score, rule_reasons = calc_match_score(
-            lost,
-            found,
+    for candidate in candidates:
+        key = _item_key(candidate_kind, candidate.get("id"))
+        lost_item, found_item = (
+            (query, candidate) if kind == "lost" else (candidate, query)
         )
-
+        rule_score, rule_reasons = calc_match_score(lost_item, found_item)
         attribute_score, attribute_reasons = ai_attribute_score(
-            lost,
-            found,
+            lost_item, found_item
         )
-
         penalty, penalty_reasons = ai_conflict_penalties(
-            lost,
-            found,
+            lost_item, found_item
         )
-
-        payload = ai_item_payload(found, "found")
-
+        payload = ai_item_payload(candidate, candidate_kind)
         payload.update({
             "rule_score": rule_score,
             "rule_reasons": rule_reasons,
@@ -1529,26 +2175,340 @@ def ai_match_candidates(lost_id):
             "attribute_reasons": attribute_reasons,
             "conflict_penalty": penalty,
             "penalty_reasons": penalty_reasons,
+            **_cache_flags(candidate, feature_map.get(key)),
+            "feature_ticket": _issue_feature_ticket(
+                candidate_kind,
+                candidate.get("id"),
+                _source_hash(candidate),
+            ),
+            "retrieval_source": "rule",
+        })
+        scored.append({
+            "payload": payload,
+            "rule_score": rule_score,
+            "key": key,
+            "candidate": candidate,
         })
 
-        scored.append(payload)
-
     scored.sort(
-        key=lambda item: (
-            -item["rule_score"],
-            str(item["id"]),
+        key=lambda entry: (
+            -entry["rule_score"],
+            str(entry["candidate"].get("id")),
         )
     )
 
-    total = len(scored)
+    rule_top = scored[:AI_CANDIDATE_LIMIT]
+    rule_keys = {entry["key"] for entry in rule_top}
+    chosen = list(rule_top)
+    chosen_keys = set(rule_keys)
+    semantic_keys = set()
+    semantic_added = 0
 
-    return jsonify({
-        "lost": ai_item_payload(lost, "lost"),
-        "candidates": scored[:AI_CANDIDATE_LIMIT],
-        "candidate_total": total,
-        "candidate_limit": AI_CANDIDATE_LIMIT,
-        "truncated": total > AI_CANDIDATE_LIMIT,
-    })
+    if (
+        feature_store_available
+        and _feature_usable(query_feature)
+        and feature_map
+    ):
+        semantic = []
+        for entry in scored:
+            candidate_feature = feature_map.get(entry["key"])
+            if not candidate_feature:
+                continue
+            text_score = _text_similarity(query_feature, candidate_feature)
+            if text_score is not None:
+                semantic.append((text_score, entry))
+                if _text_complete(query, query_feature) and entry["payload"]["text_cached"]:
+                    entry["payload"]["cached_text_score"] = text_score
+        semantic.sort(
+            key=lambda pair: (
+                -pair[0],
+                -float(pair[1]["rule_score"]),
+                str(pair[1]["candidate"].get("id")),
+            )
+        )
+        for _text_score, entry in semantic[:SEMANTIC_EXTRA_LIMIT]:
+            semantic_keys.add(entry["key"])
+            if entry["key"] not in chosen_keys:
+                chosen.append(entry)
+                chosen_keys.add(entry["key"])
+                semantic_added += 1
+
+    for entry in chosen:
+        in_rule = entry["key"] in rule_keys
+        in_semantic = entry["key"] in semantic_keys
+        if in_rule and in_semantic:
+            entry["payload"]["retrieval_source"] = "rule+semantic"
+        elif in_semantic:
+            entry["payload"]["retrieval_source"] = "semantic"
+
+    query_payload = ai_item_payload(query, kind)
+    query_ticket = _issue_feature_ticket(
+        kind, query.get("id"), _source_hash(query)
+    )
+    query_payload["feature_ticket"] = query_ticket
+    query_payload.update(_cache_flags(query, query_feature))
+
+    result = {
+        "query_kind": kind,
+        "candidate_kind": candidate_kind,
+        "query": query_payload,
+        "candidates": [entry["payload"] for entry in chosen],
+        "candidate_total": len(scored),
+        "candidate_limit": AI_CANDIDATE_LIMIT + (SEMANTIC_EXTRA_LIMIT if semantic_keys else 0),
+        "truncated": len(scored) > len(chosen),
+        "rank_mode": "rrf" if rank_mode == "rrf" else "v4",
+        "feature_model_version": FEATURE_MODEL_VERSION,
+        "feature_ticket": query_ticket,
+        "feature_cache": {
+            "text_reused": sum("cached_text_score" in e["payload"] for e in chosen),
+            "available": bool(feature_store_available and query_feature),
+            "writable": feature_store_available,
+            "query_cached": _feature_usable(query_feature),
+            "candidate_cached": sum(
+                1 for entry in chosen
+                if entry["key"] in feature_map
+            ),
+            "semantic_added": semantic_added,
+        },
+        "retrieval": {
+            "rule_top": len(rule_top),
+            "semantic_added": semantic_added,
+            "union": len(chosen),
+        },
+    }
+    result.update(event_data(kind,query,chosen))
+    result["lost" if kind == "lost" else "found"] = query_payload
+    return result
+
+
+@app.route("/api/ai-match/<int:lost_id>")
+def ai_match_candidates(lost_id):
+    """保留原始规则候选，额外补充语义候选，浏览器融合。"""
+    if not rate_limit(f"ai_match:{get_client_ip()}", 40, 60):
+        return jsonify({
+            "error": "Too many requests. Please retry later.",
+        }), 429
+    if not check_supabase_config():
+        return jsonify({
+            "error": "Supabase configuration is missing.",
+        }), 503
+    payload = build_match_payload(
+        "lost",
+        lost_id,
+        real=request.args.get("real") == "1",
+        rank_mode=request.args.get("rank", "v4"),
+    )
+    if payload is None:
+        return jsonify({
+            "error": "Lost item was not found or is already resolved.",
+        }), 404
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/ai-match/found/<int:found_id>")
+def ai_match_found_candidates(found_id):
+    """招领→失物候选（双向匹配）。"""
+    if not rate_limit(f"ai_match:{get_client_ip()}", 40, 60):
+        return jsonify({
+            "error": "Too many requests. Please retry later.",
+        }), 429
+    if not check_supabase_config():
+        return jsonify({
+            "error": "Supabase configuration is missing.",
+        }), 503
+    payload = build_match_payload(
+        "found",
+        found_id,
+        real=request.args.get("real") == "1",
+        rank_mode=request.args.get("rank", "v4"),
+    )
+    if payload is None:
+        return jsonify({
+            "error": "Found item was not found or is already resolved.",
+        }), 404
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# ------------------------------------------------------------
+# 8.4 站内通知：新发布时双向生成，不保存固定匹配结果
+# ------------------------------------------------------------
+
+def _notification_dedupe_key(recipient_kind, recipient_id, candidate_kind, candidate_id):
+    return (
+        f"new_match:{recipient_kind}:{int(recipient_id)}:"
+        f"{candidate_kind}:{int(candidate_id)}"
+    )
+
+
+def _insert_notification(
+    recipient_kind,
+    recipient_item,
+    candidate_kind,
+    candidate_item,
+    score,
+    reasons,
+):
+    recipient_name = str(recipient_item.get("item_name") or "未命名物品")[:80]
+    candidate_name = str(candidate_item.get("item_name") or "未命名物品")[:80]
+    actor_label = "失物" if candidate_kind == "lost" else "招领"
+    recipient_label = "失物" if recipient_kind == "lost" else "招领"
+    title = f"有新{actor_label}可能匹配你的{recipient_label}"[:200]
+    body = (
+        f"《{candidate_name}》与你的《{recipient_name}》参考分 {score:.0f}，"
+        "请核对物品细节后查看详情。"
+    )[:1000]
+    payload = {
+        "score": round(float(score), 2),
+        "reasons": [str(reason)[:120] for reason in (reasons or [])[:6]],
+        "candidate_name": candidate_name,
+        # 通知由后台线程生成，可能没有请求上下文，不能依赖 url_for。
+        "candidate_detail_url": (
+            f"/detail/{candidate_kind}/{int(candidate_item.get('id'))}"
+        ),
+    }
+    row = {
+        "recipient_kind": recipient_kind,
+        "recipient_item_id": int(recipient_item.get("id")),
+        "type": "new_match",
+        "candidate_kind": candidate_kind,
+        "candidate_id": int(candidate_item.get("id")),
+        "score": round(float(score), 2),
+        "title": title,
+        "body": body,
+        "payload": payload,
+        "dedupe_key": _notification_dedupe_key(
+            recipient_kind,
+            recipient_item.get("id"),
+            candidate_kind,
+            candidate_item.get("id"),
+        ),
+    }
+    return sb_insert_ignore(NOTIFICATION_TABLE, row)
+
+
+def notify_new_item(kind, item_id):
+    """新发布后：候选所有者 top10 + 新物品所有者 top3，达到阈值才通知。"""
+    item = get_item_by_id(get_table_name(kind), item_id)
+    if not service.active(item):
+        return
+    candidate_kind = "found" if kind == "lost" else "lost"
+    candidates = sb_select(get_table_name(candidate_kind), {"order": "id.desc"})
+    candidates = [
+        candidate for candidate in candidates
+        if candidate.get("status") != _resolved_status(candidate_kind)
+        and is_visible_item(candidate, False)
+        and is_visible_item(candidate,True)==is_visible_item(item,True)
+    ]
+    if not candidates:
+        return
+
+    query_feature = _current_feature(item, _get_feature(kind, item_id, with_image=True))
+    candidate_rows = _feature_rows(candidate_kind, with_image=True) or []
+    feature_map = {}
+    for row in candidate_rows:
+        if _feature_usable(row):
+            feature_map[_item_key(candidate_kind, row.get("item_id"))] = row
+
+    scored = []
+    for candidate in candidates:
+        key = _item_key(candidate_kind, candidate.get("id"))
+        lost_item, found_item = (
+            (item, candidate) if kind == "lost" else (candidate, item)
+        )
+        score, reasons = _match_score(
+            lost_item,
+            found_item,
+            query_feature,
+            _current_feature(candidate, feature_map.get(key)),
+        )
+        scored.append({
+            "score": score,
+            "reasons": reasons,
+            "candidate": candidate,
+        })
+    scored.sort(
+        key=lambda entry: (
+            -entry["score"],
+            str(entry["candidate"].get("id")),
+        )
+    )
+
+    for entry in scored[:NOTIFY_CANDIDATE_OWNERS]:
+        if entry["score"] < NOTIFY_THRESHOLD:
+            continue
+        _insert_notification(
+            candidate_kind,
+            entry["candidate"],
+            kind,
+            item,
+            entry["score"],
+            entry["reasons"],
+        )
+
+    for entry in scored[:NOTIFY_NEW_OWNER]:
+        if entry["score"] < NOTIFY_THRESHOLD:
+            continue
+        _insert_notification(
+            kind,
+            item,
+            candidate_kind,
+            entry["candidate"],
+            entry["score"],
+            entry["reasons"],
+        )
+
+
+def _notify_worker(kind, item_id):
+    try:
+        notify_new_item(kind, item_id)
+    except Exception:  # noqa: BLE001 - 后台通知失败不能影响发布
+        app.logger.exception("生成站内通知失败：%s #%s", kind, item_id)
+
+
+def queue_new_item_notifications(kind, item_id):
+    if os.environ.get("NOTIFY_SYNC") == "1":
+        _notify_worker(kind, item_id)
+        return
+    Thread(
+        target=_notify_worker,
+        args=(kind, int(item_id)),
+        daemon=True,
+    ).start()
+
+
+def clear_item_notifications(kind, item_id):
+    sb_delete_where(
+        NOTIFICATION_TABLE,
+        {
+            "recipient_kind": f"eq.{kind}",
+            "recipient_item_id": f"eq.{int(item_id)}",
+        },
+    )
+    sb_delete_where(
+        NOTIFICATION_TABLE,
+        {
+            "candidate_kind": f"eq.{kind}",
+            "candidate_id": f"eq.{int(item_id)}",
+        },
+    )
+
+
+def on_item_status_changed(kind, item_id, new_status):
+    if new_status == _resolved_status(kind):
+        clear_item_notifications(kind, item_id)
+
+
+def cleanup_item_side_data(kind, item_id):
+    """删除物品后清理其缓存特征与相关站内通知；不触碰原业务表。"""
+    sb_delete_where(
+        FEATURE_TABLE,
+        {"item_kind": f"eq.{kind}", "item_id": f"eq.{int(item_id)}"},
+    )
+    clear_item_notifications(kind, item_id)
 
 
 # ============================================================
@@ -1578,10 +2538,7 @@ def ai_test():
 
 
 def visible_record(item):
-    return request.args.get("real") != "1" or not (
-        str(item.get("location") or "").startswith("模拟·")
-        or "/items/pods-cn-" in str(item.get("image_url") or "")
-    )
+    return is_visible_item(item, request.args.get("real") == "1")
 
 
 def paginate(records, size):
@@ -1781,6 +2738,9 @@ def publish(kind):
             return render_template("publish.html", kind=kind)
 
         image_url = upload_image_to_supabase(image_file)
+        if image_file and image_file.filename and not image_url:
+            flash("图片未上传成功，请选择 10 MB 以内、1600 万像素以内的清晰照片重试。","error")
+            return render_template("publish.html",kind=kind),422
         manage_code = generate_manage_code()
 
         data = {
@@ -1806,6 +2766,7 @@ def publish(kind):
         item_id = created_item.get("id")
 
         remember_owned_item(kind, item_id, manage_code)
+        queue_new_item_notifications(kind, item_id)
 
         flash(
             f"发布成功！信息ID：{item_id}，"
@@ -1908,13 +2869,21 @@ def detail(kind, item_id):
     can_manage = owns_item(kind, item_id, item.get("manage_code"))
     show_code = request.args.get("show_code") == "1" and can_manage
     item_view = dict(item)
+    if not can_manage:
+        item_view["contact"] = service.masked(item.get("contact"))
+        comments = [dict(c,contact=service.masked(c.get("contact"))) for c in comments]
+    options = []
+    if kind=="found" and not can_manage and service.active(item):
+        options=[entry["item"] for entry in verified_posts() if entry["kind"]=="lost"
+                 and service.active(entry["item"])
+                 and is_visible_item(entry["item"],True)==is_visible_item(item,True)]
     manage_code = item_view.pop("manage_code", None) if can_manage else None
     item_view.pop("manage_code", None)
 
     return render_template(
         "detail.html",
         kind=kind,
-        item=item_view,
+        item=item_view, can_manage=can_manage, claim_options=options,
         show_code=show_code,
         manage_code=manage_code,
         comments=comments,
@@ -1993,6 +2962,12 @@ def add_comment(kind, item_id):
 
 @app.route("/match")
 def match_page():
+    mode = request.args.get("mode", "").strip()
+    if mode not in {"lost", "found"}:
+        mode = "found" if request.args.get("found_id") else "lost"
+    rank_mode = request.args.get("rank", "v4").strip()
+    if rank_mode not in {"v4", "rrf"}:
+        rank_mode = "v4"
     keyword = request.args.get("keyword", "").strip()
     category = request.args.get("category", "").strip()
     min_score_raw = request.args.get("min_score", "").strip()
@@ -2026,38 +3001,48 @@ def match_page():
         if item.get("status") != "已认领"
     ]
 
-    selected_id = request.args.get("lost_id", type=int)
+    selected_id = request.args.get(
+        "found_id" if mode == "found" else "lost_id",
+        type=int,
+    )
+    lost_items = list(filter(visible_record, lost_items))
     found_items = list(filter(visible_record, found_items))
+    source_items = lost_items if mode == "lost" else found_items
+    opposite_items = found_items if mode == "lost" else lost_items
     eligible = []
-    for lost in lost_items:
-        if not visible_record(lost) or (selected_id and lost.get("id") != selected_id):
+    for obj in source_items:
+        if selected_id and obj.get("id") != selected_id:
             continue
         if keyword:
             text = (
-                f"{lost.get('item_name') or ''} "
-                f"{lost.get('description') or ''} "
-                f"{lost.get('location') or ''}"
+                f"{obj.get('item_name') or ''} "
+                f"{obj.get('description') or ''} "
+                f"{obj.get('location') or ''}"
             )
 
             if keyword.lower() not in text.lower():
                 continue
 
-        if category and lost.get("category") != category:
+        if category and obj.get("category") != category:
             continue
 
-        eligible.append(lost)
+        eligible.append(obj)
 
-    current, pager = paginate(eligible if found_items else [], 8)
+    current, pager = paginate(eligible if opposite_items else [], 8)
     results = []
-    for lost in current:
+    for obj in current:
         candidates = []
 
-        for found in found_items:
-            score, reasons = calc_match_score(lost, found)
+        for opposite in opposite_items:
+            lost_item, found_item = (
+                (obj, opposite) if mode == "lost" else (opposite, obj)
+            )
+            score, reasons = calc_match_score(lost_item, found_item)
 
             if score >= min_score:
                 candidates.append({
-                    "found": found,
+                    "kind": "found" if mode == "lost" else "lost",
+                    "item": opposite,
                     "score": score,
                     "reasons": (
                         "、".join(reasons)
@@ -2071,14 +3056,26 @@ def match_page():
             reverse=True,
         )
 
-        if candidates or found_items:
+        if candidates or opposite_items:
+            endpoint = (
+                "ai_match_found_candidates"
+                if mode == "found"
+                else "ai_match_candidates"
+            )
+            url_args = (
+                {"found_id": obj.get("id")}
+                if mode == "found"
+                else {"lost_id": obj.get("id")}
+            )
             results.append({
-                "lost": lost,
+                "kind": mode,
+                "item": obj,
                 "candidates": candidates[:3],
                 "ai_match_url": url_for(
-                    "ai_match_candidates",
-                    lost_id=lost.get("id"),
+                    endpoint,
                     real=1 if request.args.get("real") == "1" else None,
+                    rank=rank_mode,
+                    **url_args,
                 ),
             })
 
@@ -2091,12 +3088,19 @@ def match_page():
         category=category,
         min_score=min_score,
         all_categories=all_categories,
+        mode=mode,
+        rank_mode=rank_mode,
+        match=url_for("match_page", mode=mode),
     )
 
 
 # ============================================================
 # 11. 管理码查询
 # ============================================================
+
+def _render_manage(**extra):
+    return render_template("manage_lookup.html", **manage_context(**extra))
+
 
 @app.route("/manage", methods=["GET", "POST"])
 def manage_lookup():
@@ -2108,11 +3112,7 @@ def manage_lookup():
 
         if not rate_limit(f"manage_lookup:{ip}", 10, 60):
             flash("查询过于频繁，请稍后再试。", "error")
-            return render_template(
-                "manage_lookup.html",
-                item=None,
-                kind=None,
-            ), 429
+            return _render_manage(item=None, kind=None), 429
 
         kind = request.form.get("kind", "").strip()
         item_id = request.form.get("item_id", "").strip()
@@ -2133,41 +3133,79 @@ def manage_lookup():
                 "请完整填写信息类型、信息ID和管理码。",
                 "error",
             )
-            return render_template(
-                "manage_lookup.html",
-                item=None,
-                kind=None,
-            )
+            return _render_manage(item=None, kind=None)
 
         table = get_table_name(kind)
         item = get_item_by_id(table, int(item_id))
         stored_code = str((item or {}).get("manage_code") or "").upper()
 
-        if not item or not hmac.compare_digest(stored_code, manage_code):
+        if not item or not stored_code or not manage_code.isascii() or not hmac.compare_digest(stored_code, manage_code):
             flash(
                 "未找到对应信息，或管理码错误。",
                 "error",
             )
-            return render_template(
-                "manage_lookup.html",
-                item=None,
-                kind=None,
-            )
+            return _render_manage(item=None, kind=None)
 
         remember_owned_item(kind, item.get("id"), item.get("manage_code"))
 
-        return render_template(
-            "manage_lookup.html",
+        return _render_manage(
             item=item,
             kind=kind,
             manage_code=item.get("manage_code"),
         )
 
-    return render_template(
-        "manage_lookup.html",
-        item=None,
-        kind=None,
+    return _render_manage(item=None, kind=None)
+
+
+@app.route(
+    "/manage/notifications/<int:notification_id>/read",
+    methods=["POST"],
+)
+def mark_notification_read(notification_id):
+    owned = {str(r["kind"])+":"+str(r["item"]["id"]) for r in verified_posts()}
+    rows = sb_select_safe(
+        NOTIFICATION_TABLE,
+        {
+            "id": f"eq.{notification_id}",
+            "select": "id,recipient_kind,recipient_item_id,read_at",
+            "limit": "1",
+        },
     )
+    row = rows[0] if rows else None
+    if (
+        not row
+        or f"{row.get('recipient_kind')}:{row.get('recipient_item_id')}"
+        not in owned
+    ):
+        flash("未找到对应消息，或无权操作。", "error")
+        return redirect(url_for("manage_lookup"))
+
+    if sb_update(
+        NOTIFICATION_TABLE,
+        notification_id,
+        {"read_at": now_str()},
+    ):
+        flash("已标记为已读。", "success")
+    else:
+        flash("操作失败，请稍后重试。", "error")
+    return redirect(url_for("manage_lookup"))
+
+
+@app.route("/manage/notifications/read-all", methods=["POST"])
+def mark_all_notifications_read():
+    ok = True
+    for kind in ("lost","found"):
+        ids = [str(r["item"]["id"]) for r in verified_posts() if r["kind"]==kind]
+        if ids:
+            ok = sb_update_where(NOTIFICATION_TABLE, {
+                "recipient_kind":"eq."+kind,
+                "recipient_item_id":"in.("+",".join(ids)+")",
+                "read_at":"is.null"}, {"read_at":now_str()}) and ok
+    if ok:
+        flash("已将消息标记为已读。","success")
+    else:
+        flash("部分消息未更新或已读，请刷新核对。","warning")
+    return redirect(url_for("manage_lookup"))
 
 
 @app.route(
@@ -2197,12 +3235,13 @@ def manage_action(kind, item_id):
     item = get_item_by_id(table, item_id)
     stored_code = str((item or {}).get("manage_code") or "").upper()
 
-    if not item or not hmac.compare_digest(stored_code, manage_code):
+    if not item or not stored_code or not manage_code.isascii() or not hmac.compare_digest(stored_code, manage_code):
         flash("操作失败，管理码错误。", "error")
         return redirect(url_for("manage_lookup"))
 
     if action == "delete":
         if sb_delete(table, item_id):
+            cleanup_item_side_data(kind, item_id)
             flash("删除成功。", "success")
         else:
             flash("删除失败，请稍后重试。", "error")
@@ -2218,6 +3257,7 @@ def manage_action(kind, item_id):
             return redirect(url_for("manage_lookup"))
 
         if sb_update(table, item_id, {"status": new_status}):
+            on_item_status_changed(kind, item_id, new_status)
             flash("状态修改成功。", "success")
         else:
             flash("状态修改失败，请稍后重试。", "error")
@@ -2354,6 +3394,7 @@ def update_status(kind, item_id):
     table = get_table_name(kind)
 
     if sb_update(table, item_id, {"status": new_status}):
+        on_item_status_changed(kind, item_id, new_status)
         flash("状态更新成功。", "success")
     else:
         flash("状态更新失败，请稍后重试。", "error")
@@ -2374,6 +3415,7 @@ def delete_item(kind, item_id):
 
     table = get_table_name(kind)
     if sb_delete(table, item_id):
+        cleanup_item_side_data(kind, item_id)
         flash("记录已删除。", "success")
     else:
         flash("删除失败，请稍后重试。", "error")
@@ -2400,6 +3442,8 @@ def delete_comment(comment_id):
 # ============================================================
 # 13. 启动 Flask
 # ============================================================
+
+service.register(sys.modules[__name__])
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))

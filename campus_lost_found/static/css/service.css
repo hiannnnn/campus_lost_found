@@ -1,0 +1,35 @@
+.svc{overflow-wrap:anywhere}
+.svc-actions,.svc-vote{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.svc-case{padding:17px 0;border-top:1px solid var(--line)}
+.svc-case p,.svc-check,.svc-distribution small{line-height:1.7}
+.svc-case form:not(:empty){margin-top:12px}
+.svc-actions img{object-fit:cover;border-radius:12px}
+.svc-actions a,.svc-check a{color:var(--blue)}
+.svc-actions a.btn-primary{color:white}
+.svc-check{padding:16px;background:#fff8e7;border:1px solid #f1d599;border-radius:14px;color:#744817}
+.svc-check a{display:block;margin:7px 0;font-weight:600}
+.svc-check button{margin-top:8px}
+.svc-vote{margin-top:14px;padding-top:14px;border-top:1px solid var(--line);gap:8px}
+.svc-vote small{width:100%;line-height:1.65;color:var(--muted)}
+.svc-vote button[aria-pressed=true]{color:#fff;background:var(--blue)}
+.svc-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:22px 0}
+.svc-metrics article.panel{margin:0;padding:22px;display:grid;gap:10px}
+.svc-metrics article:first-child{background:linear-gradient(135deg,#1442c0,#1d64ee);color:#fff}
+.svc-metrics strong{font-size:clamp(26px,3vw,40px);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.svc-metrics small{color:inherit;opacity:.84}
+.svc-kicker{letter-spacing:.14em;font-weight:700;font-size:13px;color:var(--blue)}
+.svc-distribution{padding:24px}
+.svc-bar{display:grid;grid-template-columns:100px 1fr 88px;align-items:center;margin:17px 0;gap:12px}
+.svc-bar span{text-align:right;font-variant-numeric:tabular-nums}
+.svc-bar progress{width:100%;accent-color:var(--blue);height:14px}
+.svc-bar progress::-webkit-progress-bar{background:#eaf0fc;border-radius:6px}
+.svc-bar progress::-webkit-progress-value{background:#2267ed;border-radius:6px}
+.svc .form-grid label{display:grid;gap:8px}
+.svc .form-grid input[type=file]{width:100%}
+@media(max-width:760px){
+.svc-metrics{grid-template-columns:1fr 1fr;gap:10px}
+.svc-metrics article.panel,.svc-distribution{padding:15px}
+.svc-bar{grid-template-columns:72px 1fr 60px;font-size:13px;gap:6px}
+.svc .page-heading,.panel-header,.owned-item{flex-wrap:wrap;gap:10px}
+.svc-actions .btn{white-space:normal;height:auto;min-height:40px}
+}

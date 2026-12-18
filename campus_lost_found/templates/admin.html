@@ -5,7 +5,7 @@
 {% block content %}
 <div class="panel">
     <div class="panel-header">
-        <h2>后台管理</h2>
+        <h2>后台管理</h2><a class="btn btn-primary btn-small" href="{{url_for('insights')}}">数据看板</a>
         <form method="post" action="{{ url_for('admin_logout') }}" class="inline-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-secondary btn-small" type="submit">退出登录</button>

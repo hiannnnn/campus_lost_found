@@ -34,20 +34,20 @@
   <button type="button" id="draft-cancel" hidden>取消等待</button>
   <button type="button" id="draft-undo" hidden>撤销这次填入</button>
 </div>
-<label class="full">物品名称<input name="item_name" required maxlength="80" placeholder="例如：深蓝色双肩包"></label>
-<label>物品类别<select name="category" required><option value="">请选择类别</option>{% for c in ['证件卡类','电子产品','书本文具','日用品','衣物配饰','钥匙门禁','其他'] %}<option>{{c}}</option>{% endfor %}</select></label>
-<label>颜色（选填）<input name="color" maxlength="30" placeholder="主要颜色"></label>
-<label>{{action}}日期<input type="date" name="event_date" required></label>
-<label>{{action}}地点<input name="location" required maxlength="120" placeholder="例如：图书馆三楼"></label>
+<label class="full">物品名称<input name="item_name" value="{{request.form.get('item_name','')}}" required maxlength="80" placeholder="例如：深蓝色双肩包"></label>
+<label>物品类别<select name="category" required><option value="">请选择类别</option>{% for c in ['证件卡类','电子产品','书本文具','日用品','衣物配饰','钥匙门禁','其他'] %}<option {% if request.form.get("category")==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select></label>
+<label>颜色（选填）<input name="color" value="{{request.form.get('color','')}}" maxlength="30" placeholder="主要颜色"></label>
+<label>{{action}}日期<input type="date" name="event_date" value="{{request.form.get('event_date','')}}" required></label>
+<label>{{action}}地点<input name="location" value="{{request.form.get('location','')}}" required maxlength="120" placeholder="例如：图书馆三楼"></label>
 <div class="full">
   <div class="draft-head"><label for="post-description">特征描述（选填）</label>
     <button type="button" id="draft-polish" hidden>{{icon('ai')}} AI 润色</button>
   </div>
-  <textarea id="post-description" name="description" maxlength="1500" rows="4" placeholder="描述品牌、材质、图案或磨损痕迹，方便对方核对。"></textarea>
+  <textarea id="post-description" name="description" maxlength="1500" rows="4" placeholder="描述品牌、材质、图案或磨损痕迹，方便对方核对。">{{request.form.get("description","")}}</textarea>
   <small id="draft-polish-hint" hidden>润色只向通义千问发送这段描述。</small>
 </div>
 <p class="full" id="draft-risk" role="alert" hidden></p>
-<label class="full">联系方式<input name="contact" required placeholder="微信号或其他联系方式"><small>会在详情页公开，请谨慎填写。</small></label>
-<div class="full form-actions"><button class="btn btn-primary" type="submit">确认发布 {{icon('arrow')}}</button><a href="{{home}}">取消</a></div>
+<label class="full">联系方式<input name="contact" value="{{request.form.get('contact','')}}" maxlength="120" required placeholder="微信号或其他联系方式"><small>公开页面仅显示尾号，认领核验通过后双方可见完整内容。</small></label>
+<div hidden id="similar-check" class="full svc-check" role="status"></div><div class="full form-actions"><button class="btn btn-primary" type="submit">确认发布 {{icon('arrow')}}</button><a href="{{home}}">取消</a></div>
 <small class="full">发布成功后请保存信息 ID 和管理码，以便更新状态。</small>
 </div></div></form></div>{% endblock %}

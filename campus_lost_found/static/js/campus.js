@@ -41,10 +41,6 @@ all('[data-layout]').forEach(b=>b.onclick=()=>{
   setView(b.dataset.layout);
   try{localStorage.setItem('sw-layout',b.dataset.layout)}catch{}
 });
-all('.photo img').forEach(img=>{
-  img.onerror=()=>img.remove();
-  if(img.complete && !img.naturalWidth)img.remove();
-});
 const back=$('.backtop');
 window.addEventListener('scroll',()=>back.hidden=scrollY<580,{passive:true});
 back.onclick=()=>window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});

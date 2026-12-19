@@ -5,6 +5,7 @@
 'bag':'M3 8h18l-1 13H4L3 8ZM8 10V6a4 4 0 1 1 8 0v4 M9 14q3 3 6 0',
 'plus':'M12 5v14M5 12h14','arrow':'M4 12h16m-6-6 6 6-6 6','chev':'M9 5l7 7-7 7','close':'M5 5l14 14M19 5 5 19',
 'ai':'M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9ZM18 2v6m-3-3h6M20 17v4m-2-2h4',
+'shield':'M12 2 3.5 5.5V11c0 5 3.8 8.7 8.5 11 4.7-2.3 8.5-6 8.5-11V5.5L12 2Z M8.5 11.5l2.4 2.4 4.7-5',
 'user':'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0',
 'home':'M3 10l9-8 9 8v11h-6v-7H9v7H3z','calendar':'M3 6h18v15H3zM7 3v5m10-5v5M3 11h18',
 'photo':'M3 6h5l2-3h4l2 3h5v14H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
@@ -30,8 +31,5 @@
 {% if p.pages>1 %}<nav class="pages" aria-label="翻页">
 {% if p.page>1 %}<a rel="prev" href="{{p.prev}}">上一页</a>{% endif %}
 <span>第 {{p.page}} / {{p.pages}} 页</span>{% if p.page<p.pages %}<a rel="next" href="{{p.next}}">下一页</a>{% endif %}</nav>{% endif %}
-{% endmacro %}
-{% macro filters() %}
-<label class="toggle"><input type="checkbox" name="real" value="1" {% if request.args.get('real')=='1' %}checked{% endif %}>隐藏模拟信息</label>
 {% endmacro %}
 {% macro views() %}<div class="views"><button type="button" data-layout="grid" aria-label="网格视图">{{icon('grid')}}</button><button type="button" data-layout="list" aria-label="列表视图">{{icon('list')}}</button></div>{% endmacro %}

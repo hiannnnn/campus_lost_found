@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from 'ui.html' import card,views,pages,filters with context %}
+{% from 'ui.html' import card,views,pages with context %}
 {% block title %}{{'失物' if kind=='lost' else '招领'}}大厅{% endblock %}
 {% block content %}
 {% set missing=kind=='lost' %}
@@ -12,7 +12,7 @@
 <input name="location" placeholder="{{'丢失' if missing else '拾获'}}地点" aria-label="地点" value="{{location}}">
 <select name="status" aria-label="信息状态"><option value="">全部状态</option>{% for s in (['未找回','匹配中','已找回'] if missing else ['待认领','匹配中','已认领']) %}<option {% if s==status %}selected{% endif %}>{{s}}</option>{% endfor %}</select>
 <button class="btn btn-primary">{{icon('filter')}}筛选</button></div>
-<div class="filter-foot"><label>起始日期<input type="date" name="start" value="{{request.args.get('start','')}}"></label><label>结束日期<input type="date" name="end" value="{{request.args.get('end','')}}"></label>{{filters()}}<a href="{{request.path}}">重置筛选</a></div></form>
+<div class="filter-foot"><label>起始日期<input type="date" name="start" value="{{request.args.get('start','')}}"></label><label>结束日期<input type="date" name="end" value="{{request.args.get('end','')}}"></label><a href="{{request.path}}">重置筛选</a></div></form>
 <div class="feed-head"><h2>共 {{pager.total}} 条信息</h2>{{views()}}</div>
 <div class="cards">{% for item in items %}{{card(item,kind)}}{% else %}<div class="empty-box">{{icon('search')}}<h3>没有找到符合条件的物品</h3><p>换一个关键词，或减少筛选条件。</p><a href="{{request.path}}">查看全部</a></div>{% endfor %}</div>{{pages(pager)}}
 {% endblock %}

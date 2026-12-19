@@ -15,22 +15,6 @@ if(target){
   };
   target.onchange=sync;window.addEventListener('pageshow',sync);
 }
-all('.toggle input[name=real]').forEach(t=>t.onchange=()=>t.form.requestSubmit());
-// Preserve the user's data filter across search, details and matching.
-if(new URLSearchParams(location.search).get('real')==='1'){
-  if(target){
-    const real=document.createElement('input');
-    real.type='hidden';real.name='real';real.value='1';target.form.append(real);
-  }
-  document.addEventListener('click',e=>{
-    const a=e.target.closest('a[href]');
-    if(!a || a.closest('.filter-foot'))return;
-    const u=new URL(a.href);
-    if(u.origin===location.origin && /^\/(?:list\/|detail\/|match$|$)/.test(u.pathname)){
-      u.searchParams.set('real','1');a.href=u.href;
-    }
-  },true);
-}
 function setView(mode){
   document.querySelectorAll('.cards').forEach(c=>c.classList.toggle('rows',mode==='list'));
   all('[data-layout]').forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.layout)));

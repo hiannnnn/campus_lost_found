@@ -17,12 +17,12 @@ from difflib import SequenceMatcher
 from io import BytesIO
 from threading import Lock, Timer
 from collections import OrderedDict
-from time import sleep, time, perf_counter
+from time import time, perf_counter
 
 import requests
 
 from flask import (
-    Flask, g, has_request_context,
+    Flask, has_request_context,
     abort,
     render_template,
     request,
@@ -135,9 +135,8 @@ FEATURE_TICKET_SECRET = (
     os.environ.get("FEATURE_TICKET_SECRET") or ""
 ).strip() or SECRET_KEY
 
-# 阶段一：动态特征缓存 / 双通道检索 / 站内通知（不改变原业务表结构）
+# 阶段一：动态特征缓存 / 双通道检索（不改变原业务表结构）
 FEATURE_TABLE = "item_features"
-NOTIFICATION_TABLE = "notifications"
 FEATURE_MODEL_VERSION = "dinov2-small+minilm-l12+letterbox224+v1"
 FEATURE_VECTOR_DIM = 384
 FEATURE_BATCH_LIMIT = 8
@@ -172,8 +171,8 @@ if H_FALLBACK not in {"bstar", "v4"}:
 MATCH_WEIGHT_MODE = (os.environ.get("MATCH_WEIGHT_MODE") or "fixed").strip().lower()
 if MATCH_WEIGHT_MODE != "fixed":
     MATCH_WEIGHT_MODE = "fixed"
-# 第四轮（6.2.1）服务端策略配置表：页面默认、API 默认、特征补齐后重算、自动通知共用同一份配置。
-# 页面 / API 上个人携带的 rank= 临时参数只影响该浏览者本次请求，不改变通知策略，并在界面标注“实验模式”。
+# 第四轮（6.2.1）服务端策略配置表：页面默认、API 默认共用同一份配置。
+# 页面 / API 上个人携带的 rank= 临时参数只影响该浏览者本次请求，在界面标注“实验模式”。
 MATCH_POLICY_VERSION = "policy5-v1"
 DEFAULT_RANK_MODE = (os.environ.get("MATCH_RANK_MODE") or "v4").strip().lower()
 if DEFAULT_RANK_MODE not in MATCH_RANK_MODES:
@@ -233,31 +232,26 @@ RESEARCH_RANK_FALLBACK = {"cstar": "bstar"}
 H_ALIASES = {"h", "hstar"}
 
 
-def get_rank_policy(requested=None, *, for_notification=False):
-    """解析生效策略。通知/后台重算永远用服务端默认；前台 URL 的 rank 参数仅本次生效。
+def get_rank_policy(requested=None):
+    """解析生效策略。前台 URL 的 rank 参数仅本次生效。
 
     第五轮：h/hstar 归一到 h；ENABLE_H=0 时整次回退到 H_FALLBACK（默认 bstar）并记录原因。
     """
     raw = "" if requested is None else str(requested).strip().lower()
     req = raw
     fallback = None
-    if for_notification:
+    if req in H_ALIASES:
+        req = "h"
+    if req in RESEARCH_RANK_FALLBACK:
+        fallback = "research_model_unavailable:" + req
+        req = RESEARCH_RANK_FALLBACK[req]
+    if req in RANK_POLICIES:
+        mode = req
+    else:
+        if req:
+            fallback = fallback or "unknown_rank_mode"
         mode = DEFAULT_RANK_MODE
         req = ""
-        raw = ""
-    else:
-        if req in H_ALIASES:
-            req = "h"
-        if req in RESEARCH_RANK_FALLBACK:
-            fallback = "research_model_unavailable:" + req
-            req = RESEARCH_RANK_FALLBACK[req]
-        if req in RANK_POLICIES:
-            mode = req
-        else:
-            if req:
-                fallback = fallback or "unknown_rank_mode"
-            mode = DEFAULT_RANK_MODE
-            req = ""
     if mode == "h" and not ENABLE_H:
         fallback = fallback or "h_disabled"
         mode = H_FALLBACK
@@ -287,7 +281,7 @@ def _uses_std_vision(mode):
 
 
 def _policy_fused(attribute, text, visual, penalty, query_has_image, policy):
-    """后端唯一融合入口：API、网页(同公式)、通知/后台重算共用。"""
+    """后端唯一融合入口：API、网页(同公式)共用。"""
     if policy.get("m2"):
         mw = _m2_missing_weight(attribute, text, visual, query_has_image)
         fused, base = _fused_score(
@@ -305,7 +299,6 @@ CONFIDENCE_TEXT_MIN = 70.0
 CONFIDENCE_ATTRIBUTE_MIN = 80.0
 CONFIDENCE_SUPPORT_MIN = 35.0
 CONFIDENCE_STRONG_TEXT_MIN = 85.0
-NOTIFY_RECENT_HOURS = 48
 FEATURE_SELECT_BASE = (
     "item_kind,item_id,source_hash,feature_status,model_version,"
     "text_model,text_dim,name_embedding,description_embedding,vision_dim"
@@ -328,7 +321,6 @@ FEATURE_SELECT_IMAGE_STD = (
     "vision_model,vision_dim,image_embedding,image_embedding_std,std_model_version"
 )
 _match_reads = ThreadPoolExecutor(max_workers=4, thread_name_prefix="match-read")
-_notify_jobs = ThreadPoolExecutor(max_workers=1, thread_name_prefix="match-notify")
 _cache_lock = Lock()
 _pool_generation = {"lost": 0, "found": 0}
 _pool_text = {}
@@ -808,7 +800,7 @@ def remember_owned_item(kind, item_id, manage_code):
 
     session["owned_items"] = owned[-20:]
 
-    # 仅存“类型:ID”用于读取“我的发布”与站内通知；管理权限仍以摘要为准。
+    # 仅存“类型:ID”用于读取“我的发布”；管理权限仍以摘要为准。
     refs = [
         ref for ref in (session.get("owned_refs") or [])
         if isinstance(ref, str)
@@ -857,72 +849,10 @@ def get_owned_items():
     return items
 
 
-def get_inbox(posts):
-    """读取当前会话“我的发布”对应的站内通知，并挂接候选物品摘要。"""
-    rows_by_id = {}
-    for kind in ("lost","found"):
-        ids=[str(r["item"]["id"]) for r in posts if r["kind"]==kind and service.active(r["item"])]
-        if not ids:
-            continue
-        found=sb_select_safe(NOTIFICATION_TABLE,{
-            "recipient_kind":"eq."+kind,"recipient_item_id":"in.("+",".join(ids)+")",
-            "order":"id.desc","limit":"80"})
-        if found is None:
-            g.inbox_unavailable=True
-        for row in found or []:
-            rows_by_id[row["id"]]=row
-    rows = sorted(
-        rows_by_id.values(),
-        key=lambda row: (str(row.get("created_at") or ""), row.get("id") or 0),
-        reverse=True,
-    )[:80]
-    if not rows:
-        return []
-
-    wanted = {"lost": set(), "found": set()}
-    for row in rows:
-        kind = row.get("candidate_kind")
-        raw_id = row.get("candidate_id")
-        if kind in wanted and str(raw_id).isdigit():
-            wanted[kind].add(int(raw_id))
-
-    candidates = {}
-    for kind, ids in wanted.items():
-        if not ids:
-            continue
-        found = sb_select(
-            get_table_name(kind),
-            {
-                "select": "id,item_name,status,location,category,event_date,image_url",
-                "id": f"in.({','.join(str(i) for i in sorted(ids))})",
-            },
-        )
-        for item in found:
-            candidates[f"{kind}:{item.get('id')}"] = item
-
-    for row in rows:
-        key = f"{row.get('candidate_kind')}:{row.get('candidate_id')}"
-        row["candidate"] = candidates.get(key)
-        row["is_unread"] = not row.get("read_at")
-        row["recipient"] = f"{row.get('recipient_kind')}:{row.get('recipient_item_id')}"
-    return [row for row in rows if service.active(row.get("candidate"))]
-
-
 def manage_context(**extra):
-    """“我的发布”页面统一上下文（保留已有变量，附加我的发布与收件箱）。"""
+    """只加载已验证的本人发布与认领相关信息。"""
     posts = verified_posts()
-    # Recover recent posts after a service restart without a cron process or a page held open.
-    for post in posts:
-        if service.active(post["item"]) and _is_recent_item(post["item"]):
-            queue_new_item_notifications(post["kind"], post["item"]["id"], recovery=True)
-    context = {
-        "owned_items": posts,
-        "notifications": get_inbox(posts),
-        "inbox_unavailable":getattr(g,"inbox_unavailable",False),
-        **service_context(posts),
-    }
-    context.update(extra)
-    return context
+    return {"owned_items": posts, **service_context(posts), **extra}
 
 
 def admin_credentials_configured():
@@ -1027,7 +957,7 @@ def handle_response(response):
 
 
 def sb_select(table, params=None, attempts=1, timeout=10):
-    # A failed read must not look like a missing item or an empty inbox.
+    # A failed read must not look like a missing item.
     for _ in range(attempts):
         rows = sb_select_safe(table,params,timeout=timeout)
         if rows is not None:
@@ -1192,7 +1122,7 @@ def sb_upsert(table, rows, on_conflict=None, timeout=25):
 
 
 def sb_insert_ignore(table, data, timeout=15):
-    """INSERT ... ON CONFLICT DO NOTHING；用于通知防重。"""
+    """INSERT ... ON CONFLICT DO NOTHING；用于匹配统计去重。"""
     if not check_supabase_config():
         return False
 
@@ -1204,7 +1134,6 @@ def sb_insert_ignore(table, data, timeout=15):
         response = requests.post(
             url,
             headers=headers,
-            params={"on_conflict":"dedupe_key"} if table==NOTIFICATION_TABLE else None,
             json=data,
             timeout=timeout,
         )
@@ -1216,7 +1145,7 @@ def sb_insert_ignore(table, data, timeout=15):
 
 
 def sb_update_where(table, params, data, timeout=15):
-    """按条件批量更新；用于标记已读。"""
+    """按条件批量更新；用于更新后台任务。"""
     if not check_supabase_config():
         return False
 
@@ -1234,8 +1163,7 @@ def sb_update_where(table, params, data, timeout=15):
         return False
     if response.status_code >= 400:
         return False
-    # "Read all" also succeeds when there are no remaining unread rows.
-    return table == NOTIFICATION_TABLE or bool(handle_response(response))
+    return bool(handle_response(response))
 
 
 def sb_delete_where(table, params, timeout=15):
@@ -2184,7 +2112,7 @@ def ai_item_payload(item, kind):
 
 
 def is_visible_item(item, real=False):
-    """real=True 时过滤模拟数据；供匹配接口与页面共用。"""
+    """区分真实记录与模拟记录，供统计、查重和认领校验使用。"""
     if not real:
         return True
     return not (
@@ -2566,14 +2494,6 @@ def save_features():
         }), 503
     for kind in {row["item_kind"] for row in rows}:
         _expire_feature_pool(kind)
-    # 新发布物品在发布时还没有自身特征；特征回写成功后，用缓存特征重放一次
-    # 双向通知计算，仍由 dedupe_key 防重，不保存匹配结果。
-    for row in rows:
-        item = sources.get(_item_key(row["item_kind"], row["item_id"]))
-        if item and _is_recent_item(item):
-            queue_new_item_notifications(
-                row["item_kind"], int(row["item_id"])
-            )
     return jsonify({"saved": len(rows), "rejected": rejected}), 200
 
 
@@ -2847,7 +2767,7 @@ def _m2_missing_weight(attribute, text, visual, query_has_image):
 
 
 def _match_details(lost_item, found_item, query_feature, candidate_feature, location_policy=None):
-    """一次算出规则/属性/冲突/文本/视觉/融合分，供通知与置信度使用。"""
+    """一次算出规则/属性/冲突/文本/视觉/融合分，供置信度计算使用。"""
     rule_score, rule_reasons = calc_match_score(lost_item, found_item, location_policy=location_policy)
     attribute, attribute_reasons = ai_attribute_score(lost_item, found_item, location_policy=location_policy)
     penalty, penalty_reasons = ai_conflict_penalties(lost_item, found_item)
@@ -2973,12 +2893,8 @@ def _pending_confidence():
     }
 
 
-def _cached_ranked_payload(chosen, query, *, bound_missing=False, policy=None):
-    """只用服务端缓存通道计算融合分；存在浏览器补算通道时返回 None。
-
-    6.2.5：通知/后台重算与 API 共用 _policy_fused（同一公式、同一 M2 参数、同地点策略算出的属性分）。
-    """
-    policy = policy or get_rank_policy(requested=None, for_notification=True)
+def _cached_ranked_payload(chosen, query, *, policy):
+    """特征尚未齐全时由浏览器补算，避免根据缺失的分数判定置信度。"""
     ranked = []
     query_has_text = bool(query.get("item_name") or query.get("description"))
     query_has_image = bool(str(query.get("image_url") or "").strip())
@@ -2991,14 +2907,9 @@ def _cached_ranked_payload(chosen, query, *, bound_missing=False, policy=None):
             candidate.get("item_name") or candidate.get("description")
         )
         need_image = visual_mode == "needs_image"
-        incomplete = need_image or need_text
-        if incomplete and not bound_missing:
+        if need_image or need_text:
             return None
-        # For notifications only, a partial rival can block a lead, never win a notification.
-        # Its upper bound lets a distant, incomplete candidate coexist with a clear winner.
-        if need_text:
-            text = 100.0
-        visual = 100.0 if need_image else payload.get("cached_visual_score")
+        visual = payload.get("cached_visual_score")
         fused, _, _mw = _policy_fused(
             payload.get("attribute_score"),
             text,
@@ -3009,7 +2920,7 @@ def _cached_ranked_payload(chosen, query, *, bound_missing=False, policy=None):
         )
         if fused is None:
             return None
-        merged = dict(payload, incomplete=incomplete)
+        merged = dict(payload)
         merged.update({
             "fused_score": fused,
             "text_score": round(text, 2) if text is not None else None,
@@ -3026,26 +2937,6 @@ def _cached_ranked_payload(chosen, query, *, bound_missing=False, policy=None):
         )
     )
     return ranked
-
-
-def _is_recent_item(item, hours=None):
-    raw = str((item or {}).get("created_at") or "").strip()
-    if not raw:
-        return False
-    try:
-        normalized = raw.replace("Z", "+00:00")
-        if "T" not in normalized:
-            normalized = normalized.replace(" ", "T", 1)
-        created = datetime.fromisoformat(normalized)
-    except ValueError:
-        try:
-            created = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
-        except ValueError:
-            return False
-    if created.tzinfo is not None:
-        created = created.astimezone().replace(tzinfo=None)
-    age = (datetime.now() - created).total_seconds()
-    return -300 <= age <= (hours or NOTIFY_RECENT_HOURS) * 3600
 
 
 def _feature_map_with_images(kind, items, mode="v4"):
@@ -3096,15 +2987,11 @@ def _backend_confidence(chosen, query, feature_store_available, policy=None):
         return _confidence_for_ranked([])
     if not feature_store_available:
         return _pending_confidence()
-    policy = policy or get_rank_policy(requested=None, for_notification=True)
+    policy = policy or get_rank_policy()
     ranked = _cached_ranked_payload(chosen, query, policy=policy)
     if ranked is None:
         return _pending_confidence()
     return _confidence_for_ranked(ranked)
-
-
-def _resolved_status(kind):
-    return "已找回" if kind == "lost" else "已认领"
 
 
 class MatchReadFailure(RuntimeError):
@@ -3149,11 +3036,9 @@ def _visual_recall(scored, feature_map, query_feature, limit):
     return [entry for _,entry in ranked[:limit]],len(ranked)
 
 
-def build_match_payload(kind, item_id, real=False, rank_mode=None, *, for_notification=False):
+def build_match_payload(kind, item_id, rank_mode=None):
     started = perf_counter()
-    # 6.2.1：页面默认 / API 默认 / 后台重算 / 通知全部经 get_rank_policy。
-    # for_notification=True 时忽略请求参数，永远使用服务端默认策略（DEFAULT_RANK_MODE）。
-    policy = get_rank_policy(requested=rank_mode, for_notification=for_notification)
+    policy = get_rank_policy(requested=rank_mode)
     mode = policy["rank_mode"]
     query_table = get_table_name(kind)
     candidate_kind = "found" if kind == "lost" else "lost"
@@ -3177,16 +3062,9 @@ def build_match_payload(kind, item_id, real=False, rank_mode=None, *, for_notifi
     query_feature_row = query_rows[0] if query_rows else None
     if not service.active(query):
         return None
-    if real and not is_visible_item(query, True):
-        return None
     t_query = perf_counter()
 
-    candidates = [
-        candidate for candidate in candidates
-        if service.active(candidate)
-        and is_visible_item(candidate, real)
-        and (not for_notification or is_visible_item(candidate, True) == is_visible_item(query, True))
-    ]
+    candidates = [candidate for candidate in candidates if service.active(candidate)]
     t_candidates = perf_counter()
 
     query_feature = _current_feature(query, query_feature_row)
@@ -3389,11 +3267,10 @@ def build_match_payload(kind, item_id, real=False, rank_mode=None, *, for_notifi
             "attribute_score": attribute, "attribute_reasons": reasons,
             "conflict_penalty": penalty, "penalty_reasons": penalties,
         })
-        if not for_notification:
-            item_payload.update(ai_item_payload(candidate, candidate_kind))
-            item_payload["feature_ticket"] = _issue_feature_ticket(
-                candidate_kind, candidate["id"], _source_hash(candidate)
-            )
+        item_payload.update(ai_item_payload(candidate, candidate_kind))
+        item_payload["feature_ticket"] = _issue_feature_ticket(
+            candidate_kind, candidate["id"], _source_hash(candidate)
+        )
         candidate_has_image = bool(
             str(candidate.get("image_url") or "").strip()
         )
@@ -3483,10 +3360,6 @@ def build_match_payload(kind, item_id, real=False, rank_mode=None, *, for_notifi
                 "text_model": ("m3e+minilm" if share else "m3e" if mode == "h" else "minilm"),
             })
     t_visual_end = perf_counter()
-    if for_notification:
-        query_with_policy = dict(query)
-        query_with_policy["_effective_policy"] = policy
-        return query_with_policy, chosen, feature_store_available
     if chosen and not feature_store_available:
         raise MatchReadFailure(FEATURE_TABLE)
 
@@ -3613,7 +3486,6 @@ def ai_match_candidates(lost_id):
     payload = build_match_payload(
         "lost",
         lost_id,
-        real=request.args.get("real") == "1",
         rank_mode=request.args.get("rank"),
     )
     if payload is None:
@@ -3639,7 +3511,6 @@ def ai_match_found_candidates(found_id):
     payload = build_match_payload(
         "found",
         found_id,
-        real=request.args.get("real") == "1",
         rank_mode=request.args.get("rank"),
     )
     if payload is None:
@@ -3652,151 +3523,9 @@ def ai_match_found_candidates(found_id):
 
 
 # ------------------------------------------------------------
-# 8.4 站内通知：新发布时双向生成，不保存固定匹配结果
+# 8.4 M3E 后台特征补齐
 # ------------------------------------------------------------
 
-def _notification_dedupe_key(recipient_kind, recipient_id, candidate_kind, candidate_id):
-    return (
-        f"new_match:{recipient_kind}:{int(recipient_id)}:"
-        f"{candidate_kind}:{int(candidate_id)}"
-    )
-
-
-def _insert_notification(
-    recipient_kind,
-    recipient_item,
-    candidate_kind,
-    candidate_item,
-    score,
-    reasons,
-    preliminary=False,
-):
-    recipient_name = str(recipient_item.get("item_name") or "未命名物品")[:80]
-    candidate_name = str(candidate_item.get("item_name") or "未命名物品")[:80]
-    actor_label = "失物" if candidate_kind == "lost" else "招领"
-    recipient_label = "失物" if recipient_kind == "lost" else "招领"
-    title = f"有新{actor_label}可能匹配你的{recipient_label}"[:200]
-    body = (
-        f"《{candidate_name}》与你的《{recipient_name}》参考分 {score:.0f}，"
-        "请核对物品细节后查看详情。"
-    )[:1000]
-    if preliminary:
-        title = "有一条描述相近的线索，请核对"
-        body = f"《{candidate_name}》与你的《{recipient_name}》名称、描述和地点相近，仅供人工核对。"[:1000]
-    payload = {
-        "score": round(float(score), 2),
-        "confidence": "preliminary" if preliminary else "high",
-        "reasons": [str(reason)[:120] for reason in (reasons or [])[:6]],
-        "candidate_name": candidate_name,
-        # 通知由后台线程生成，可能没有请求上下文，不能依赖 url_for。
-        "candidate_detail_url": (
-            f"/detail/{candidate_kind}/{int(candidate_item.get('id'))}"
-        ),
-    }
-    row = {
-        "recipient_kind": recipient_kind,
-        "recipient_item_id": int(recipient_item.get("id")),
-        "type": "new_match",
-        "candidate_kind": candidate_kind,
-        "candidate_id": int(candidate_item.get("id")),
-        "score": round(float(score), 2),
-        "title": title,
-        "body": body,
-        "payload": payload,
-        "dedupe_key": _notification_dedupe_key(
-            recipient_kind,
-            recipient_item.get("id"),
-            candidate_kind,
-            candidate_item.get("id"),
-        ),
-    }
-    return sb_insert_ignore(NOTIFICATION_TABLE, row)
-
-
-def _preliminary_match(query, chosen):
-    """A single record needs matching details to qualify for a preliminary lead."""
-    if not chosen:
-        return None
-    ordered = sorted(chosen, key=lambda e: -e["rule_score"])
-    top = ordered[0]
-    other = top["candidate"]
-    if top["rule_score"] < 90 or top["payload"]["conflict_penalty"]:
-        return None
-    if len(ordered) > 1 and top["rule_score"] - ordered[1]["rule_score"] < 10:
-        return None
-    for key, length, threshold in (
-        ("item_name", 3, .75), ("description", 8, .65), ("location", 3, .75)
-    ):
-        left, right = query.get(key), other.get(key)
-        if key == "location":
-            left, right = comparable_location(left), comparable_location(right)
-        if not (_known_match_value(left) and _known_match_value(right)):
-            return None
-        if min(len(str(left).strip()), len(str(right).strip())) < length:
-            return None
-        if similarity(left, right) < threshold:
-            return None
-    return top
-
-
-def notify_new_item(kind, item_id):
-    """Match on the server even when the publisher closes the page before any feature upload."""
-    result = build_match_payload(kind, item_id, for_notification=True)
-    if not result:
-        return
-    item, chosen, available = result
-    if not chosen:
-        return
-    candidate_kind = "found" if kind == "lost" else "lost"
-    notify_policy = item.get("_effective_policy") or get_rank_policy(requested=None, for_notification=True)
-    # H 路径 A 首版：H 请求整次回退（H 未启用 / M3E 缺失 / 读失败）时禁发新的高置信通知，避免用 B* 结果冒充 H。
-    if str(notify_policy.get("fallback") or "").startswith(("h_", "m3e_")):
-        return False  # durable H job must stay pending until inference is complete
-    ranked = _cached_ranked_payload(chosen, item, bound_missing=True, policy=notify_policy) if available else None
-    if ranked and ranked[0]["incomplete"]:
-        ranked = None
-    preliminary = False
-    if ranked and _confidence_for_ranked(ranked)["level"] == "high":
-        best = ranked[0]
-        candidate = next(e["candidate"] for e in chosen if e["payload"]["id"] == best["id"])
-        score = best["fused_score"]
-        reasons = list(best["attribute_reasons"])
-        for label, key in (("文本语义分", "text_score"), ("视觉分", "visual_score")):
-            if best[key] is not None:
-                reasons.append(f"{label} {best[key]:.2f}")
-    else:
-        # Never override an actual weak AI result with a rule-only high.
-        top = _preliminary_match(item, chosen)
-        if not top:
-            if not available:
-                raise MatchReadFailure(FEATURE_TABLE)
-            return
-        evidence = top["payload"]
-        if (evidence.get("cached_text_score") is not None
-                and (evidence["visual_mode"] != "needs_image"
-                     or evidence["cached_text_score"] < CONFIDENCE_TEXT_MIN)):
-            return
-        if evidence.get("cached_visual_score", 100) < CONFIDENCE_VISUAL_MIN:
-            return
-        candidate = top["candidate"]
-        score = top["rule_score"]
-        reasons = top["rule_reasons"]
-        preliminary = True
-
-    # Each direction has its own database uniqueness key. A partial write is safe to replay.
-    saved = []
-    for to_kind, to_item, from_kind, from_item in (
-        (candidate_kind, candidate, kind, item),
-        (kind, item, candidate_kind, candidate),
-    ):
-        saved.append(_insert_notification(
-            to_kind, to_item, from_kind, from_item, score, reasons, preliminary
-        ))
-    if not all(saved):
-        raise MatchReadFailure(NOTIFICATION_TABLE)
-
-
-_notify_lock = Lock()
 _h_gate = Lock()
 _h_active = False
 _h_next = 0.0
@@ -3836,12 +3565,7 @@ def _h_process(job):
                 return "wait_external"
             if not _h_commit(job,item):
                 return "changed"
-        if DEFAULT_RANK_MODE == "h":
-            # Recheck job ownership after network I/O. A new edit has a new generation.
-            if not _required_items(_H_JOBS, dict(filt, select="generation")):
-                return "changed"
-            if notify_new_item(kind,ident) is False:
-                return "wait_candidates"
+    # 清理任务时按版本限定，保留并发编辑产生的新任务。
     if not sb_delete_where(_H_JOBS, filt):
         raise MatchReadFailure(_H_JOBS)
     return None
@@ -3915,86 +3639,13 @@ def _h_wake(response):
     return response
 
 
-_notify_pending = {}
-_notify_recent = OrderedDict()
-
-
-def _notify_worker(kind, item_id):
-    key = (kind, item_id)
-    while True:
-        success = False
-        for attempt in range(2):
-            try:
-                notify_new_item(kind, item_id)
-                success = True
-                break
-            except MatchReadFailure:
-                if attempt == 0:
-                    sleep(.25)
-                else:
-                    app.logger.warning("通知数据暂不可用 %s #%s", kind, item_id)
-            except Exception:
-                app.logger.exception("生成站内通知失败 %s #%s", kind, item_id)
-                break
-        with _notify_lock:
-            if _notify_pending[key]:
-                # Features arrived during the previous run. Do not lose the second comparison.
-                _notify_pending[key] = False
-                continue
-            _notify_pending.pop(key)
-            _notify_recent[key] = perf_counter() + (600 if success else 15)
-            _notify_recent.move_to_end(key)
-            while len(_notify_recent) > 256:
-                _notify_recent.popitem(last=False)
-            return
-
-
-def queue_new_item_notifications(kind, item_id, *, recovery=False):
-    key = (kind, int(item_id))
-    with _notify_lock:
-        if key in _notify_pending:
-            if not recovery:
-                _notify_pending[key] = True
-            return
-        if recovery and _notify_recent.get(key, 0) > perf_counter():
-            return
-        _notify_pending[key] = False
-    if os.environ.get("NOTIFY_SYNC") == "1":
-        _notify_worker(*key)
-    else:
-        _notify_jobs.submit(_notify_worker, *key)
-
-
-def clear_item_notifications(kind, item_id):
-    sb_delete_where(
-        NOTIFICATION_TABLE,
-        {
-            "recipient_kind": f"eq.{kind}",
-            "recipient_item_id": f"eq.{int(item_id)}",
-        },
-    )
-    sb_delete_where(
-        NOTIFICATION_TABLE,
-        {
-            "candidate_kind": f"eq.{kind}",
-            "candidate_id": f"eq.{int(item_id)}",
-        },
-    )
-
-
-def on_item_status_changed(kind, item_id, new_status):
-    if new_status == _resolved_status(kind):
-        clear_item_notifications(kind, item_id)
-
-
 def cleanup_item_side_data(kind, item_id):
-    """删除物品后清理其缓存特征与相关站内通知；不触碰原业务表。"""
+    """删除物品后清理其缓存特征；不触碰原业务表。"""
     sb_delete_where(
         FEATURE_TABLE,
         {"item_kind": f"eq.{kind}", "item_id": f"eq.{int(item_id)}"},
     )
     _expire_feature_pool(kind)
-    clear_item_notifications(kind, item_id)
 
 
 # ============================================================
@@ -4023,16 +3674,14 @@ def ai_test():
     return render_template("ai-test.html")
 
 
-def visible_record(item):
-    return is_visible_item(item, request.args.get("real") == "1")
-
-
 def paginate(records, size):
     pages = max(1, (len(records) + size - 1) // size)
     page = min(pages, max(1, request.args.get("page", 1, type=int)))
     def link(number):
         from urllib.parse import urlencode
-        return request.path + "?" + urlencode(dict(request.args, page=number))
+        params = dict(request.args, page=number)
+        params.pop("real", None)
+        return request.path + "?" + urlencode(params)
     start = (page - 1) * size
     return records[start:start + size], dict(
         total=len(records), pages=pages, page=page, prev=link(page-1), next=link(page+1)
@@ -4055,8 +3704,6 @@ def index():
     feed = request.args.get("feed", "all")
     if feed not in ("lost", "found", "all"):
         feed = "all"
-    lost_items = list(filter(visible_record, lost_items))
-    found_items = list(filter(visible_record, found_items))
     recent = [(kind, row) for kind, rows in (("lost", lost_items), ("found", found_items))
               if feed in (kind, "all") for row in rows[:12]]
     recent.sort(key=lambda pair: pair[1].get("created_at") or "", reverse=True)
@@ -4072,7 +3719,7 @@ def index():
             item for item in found_items
             if item.get("status") == "待认领"
         ]),
-        recent=recent[:12], feed=feed, real=int(request.args.get("real") == "1"),
+        recent=recent[:12], feed=feed,
     )
 
 
@@ -4252,7 +3899,6 @@ def publish(kind):
         item_id = created_item.get("id")
 
         remember_owned_item(kind, item_id, manage_code)
-        queue_new_item_notifications(kind, item_id)
 
         flash(
             f"发布成功！信息ID：{item_id}，"
@@ -4290,8 +3936,7 @@ def list_items(kind):
     )
 
     start, end = request.args.get("start"), request.args.get("end")
-    items = [item for item in items if visible_record(item)
-             and (not start or (item.get("event_date") or "") >= start)
+    items = [item for item in items if (not start or (item.get("event_date") or "") >= start)
              and (not end or (item.get("event_date") or "9999") <= end)]
     if keyword:
         terms = keyword.casefold().split()
@@ -4493,8 +4138,6 @@ def match_page():
         if item.get("status") != "已认领"
     ]
 
-    lost_items = list(filter(visible_record, lost_items))
-    found_items = list(filter(visible_record, found_items))
     source_items = lost_items if mode == "lost" else found_items
     opposite_items = found_items if mode == "lost" else lost_items
     eligible = []
@@ -4562,7 +4205,6 @@ def match_page():
             "candidates": candidates[:3],
             "ai_match_url": url_for(
                 endpoint,
-                real=1 if request.args.get("real") == "1" else None,
                 rank=page_policy["requested_rank"] or rank_mode,
                 **url_args,
             ),
@@ -4651,57 +4293,6 @@ def manage_lookup():
 
 
 @app.route(
-    "/manage/notifications/<int:notification_id>/read",
-    methods=["POST"],
-)
-def mark_notification_read(notification_id):
-    owned = {str(r["kind"])+":"+str(r["item"]["id"]) for r in verified_posts()}
-    rows = sb_select_safe(
-        NOTIFICATION_TABLE,
-        {
-            "id": f"eq.{notification_id}",
-            "select": "id,recipient_kind,recipient_item_id,read_at",
-            "limit": "1",
-        },
-    )
-    row = rows[0] if rows else None
-    if (
-        not row
-        or f"{row.get('recipient_kind')}:{row.get('recipient_item_id')}"
-        not in owned
-    ):
-        flash("未找到对应消息，或无权操作。", "error")
-        return redirect(url_for("manage_lookup"))
-
-    if sb_update(
-        NOTIFICATION_TABLE,
-        notification_id,
-        {"read_at": now_str()},
-    ):
-        flash("已标记为已读。", "success")
-    else:
-        flash("操作失败，请稍后重试。", "error")
-    return redirect(url_for("manage_lookup"))
-
-
-@app.route("/manage/notifications/read-all", methods=["POST"])
-def mark_all_notifications_read():
-    ok = True
-    for kind in ("lost","found"):
-        ids = [str(r["item"]["id"]) for r in verified_posts() if r["kind"]==kind]
-        if ids:
-            ok = sb_update_where(NOTIFICATION_TABLE, {
-                "recipient_kind":"eq."+kind,
-                "recipient_item_id":"in.("+",".join(ids)+")",
-                "read_at":"is.null"}, {"read_at":now_str()}) and ok
-    if ok:
-        flash("已将消息标记为已读。","success")
-    else:
-        flash("部分消息未更新或已读，请刷新核对。","warning")
-    return redirect(url_for("manage_lookup"))
-
-
-@app.route(
     "/manage/action/<kind>/<int:item_id>",
     methods=["POST"],
 )
@@ -4750,7 +4341,6 @@ def manage_action(kind, item_id):
             return redirect(url_for("manage_lookup"))
 
         if sb_update(table, item_id, {"status": new_status}):
-            on_item_status_changed(kind, item_id, new_status)
             flash("状态修改成功。", "success")
         else:
             flash("状态修改失败，请稍后重试。", "error")
@@ -4887,7 +4477,6 @@ def update_status(kind, item_id):
     table = get_table_name(kind)
 
     if sb_update(table, item_id, {"status": new_status}):
-        on_item_status_changed(kind, item_id, new_status)
         flash("状态更新成功。", "success")
     else:
         flash("状态更新失败，请稍后重试。", "error")

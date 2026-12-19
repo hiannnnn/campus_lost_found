@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from 'ui.html' import card,views,filters with context %}
+{% from 'ui.html' import card,views with context %}
 {% block content %}
 <section class="hero">
 <div class="hero-art"></div>
@@ -18,8 +18,8 @@
 {% endfor %}</section>
 <section id="feed">
 <div class="feed-head"><h2>最新发布</h2>
-<nav class="switches">{% for v,title in [('all','全部'),('lost','失物'),('found','招领')] %}<a href="{{url_for('index',feed=v,real=real,_anchor='feed')}}" {% if feed==v %}aria-current="page"{% endif %}>{{title}}</a>{% endfor %}</nav>
-<form class="real-form" action="#feed"><input type="hidden" name="feed" value="{{feed}}">{{filters()}}</form>{{views()}}</div>
+<nav class="switches">{% for v,title in [('all','全部'),('lost','失物'),('found','招领')] %}<a href="{{url_for('index',feed=v,_anchor='feed')}}" {% if feed==v %}aria-current="page"{% endif %}>{{title}}</a>{% endfor %}</nav>
+{{views()}}</div>
 <div class="cards">{% for k,item in recent %}{{card(item,k)}}{% else %}<div class="empty-box">暂时没有相关信息</div>{% endfor %}</div>
-<div class="more">{% if feed!='found' %}<a class="btn btn-secondary" href="{{lost}}?real={{real}}">全部失物 · {{lost_total}} {{icon('arrow')}}</a>{% endif %}{% if feed!='lost' %}<a class="btn btn-secondary" href="{{found}}?real={{real}}">全部招领 · {{found_total}} {{icon('arrow')}}</a>{% endif %}</div>
+<div class="more">{% if feed!='found' %}<a class="btn btn-secondary" href="{{lost}}">全部失物 · {{lost_total}} {{icon('arrow')}}</a>{% endif %}{% if feed!='lost' %}<a class="btn btn-secondary" href="{{found}}">全部招领 · {{found_total}} {{icon('arrow')}}</a>{% endif %}</div>
 </section>{% endblock %}

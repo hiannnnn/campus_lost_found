@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from 'ui.html' import photo,pages,filters with context %}
+{% from 'ui.html' import photo,pages with context %}
 {% block title %}智能匹配{% endblock %}
 {% block content %}
 {% if read_error %}
@@ -9,43 +9,61 @@
   <a class="btn btn-primary" href="{{ request.full_path }}">重新加载</a>
 </section>
 {% else %}
-<div class="page-heading">
-  <div><h1>{{icon('ai')}} 智能匹配</h1><p>先按名称、类别等信息筛选，再用 AI 比对照片和文字。支持双向匹配：失物找招领、招领找失主；分数只用于排序。</p></div>
-  <div class="mode-tabs" role="tablist" aria-label="匹配方向">
-    <a class="mode-tab {% if mode == 'lost' %}active{% endif %}" href="{{ url_for('match_page', mode='lost', keyword=keyword or None, category=category or None, rank=(requested_rank or rank_mode) if experiment_mode else None) }}">{{icon('search')}}失物找招领</a>
-    <a class="mode-tab {% if mode == 'found' %}active{% endif %}" href="{{ url_for('match_page', mode='found', keyword=keyword or None, category=category or None, rank=(requested_rank or rank_mode) if experiment_mode else None) }}">{{icon('bag')}}招领找失主</a>
-  </div>
-</div>
-{% if experiment_mode or policy_fallback %}
-<div class="panel ai-policy-banner" role="status">
-  {% if policy_fallback %}实验模式：请求的排序方案（{{ requested_rank or '未知' }}）当前不可用（{{ policy_fallback }}），已回退到 <b>{{ rank_mode }}</b>。{% else %}实验模式：当前只对本次浏览生效（<b>{{ rank_mode }}</b>）。{% endif %}
-  通知、后台重算与其他访客仍使用服务端默认 <b>{{ server_default_rank_mode }}</b>。
-</div>
-{% endif %}
+<header class="match-heading">
+  <h1>{{icon('ai')}} 智能匹配</h1>
+  <nav class="mode-tabs" aria-label="匹配方向">
+    {% for direction, label, symbol in [('lost','失物找招领','search'),('found','招领找失主','bag')] %}
+    <a class="mode-tab"{% if mode == direction %} aria-current="page"{% endif %}
+       href="{{ url_for('match_page', mode=direction, keyword=keyword or None, category=category or None, min_score=min_score if min_score!=35 else None, rank=requested_rank if experiment_mode else None) }}">
+      {{icon(symbol)}}<span>{{label}}</span>
+    </a>
+    {% endfor %}
+  </nav>
+</header>
 <form class="panel filter-form" method="get" action="{{ url_for('match_page') }}">
 <input type="hidden" name="mode" value="{{ mode }}">
 {% if experiment_mode %}<input type="hidden" name="rank" value="{{ requested_rank or rank_mode }}">{% endif %}
 <div class="fields match-fields">
 <label class="field-search">{{icon('search')}}<input name="keyword" type="search" value="{{keyword}}" placeholder="查找{{ '失物' if mode == 'lost' else '招领' }}名称、描述或地点" aria-label="搜索"></label>
 <select name="category" aria-label="物品类别"><option value="">全部类别</option>{% for c in all_categories %}<option {% if category==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select>
-<select name="min_score" aria-label="最低规则分数">{% for score in [35,50,70] %}<option value="{{score}}" {% if score==min_score %}selected{% endif %}>规则分 ≥ {{score}}</option>{% endfor %}</select>
-<button class="btn btn-primary">{{icon('filter')}}筛选匹配</button></div>
-<div class="filter-foot">
+<select name="min_score" aria-label="匹配范围">{% for score,label in [(35,"广泛匹配"),(50,"相似优先"),(70,"严格匹配")] %}<option value="{{score}}" {% if score==min_score %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
+<button class="btn btn-primary">{{icon('filter')}}筛选</button></div>
+{% if selected_id or keyword or category or min_score != 35 %}
+<div class="match-reset">
 {% if selected_id %}<input type="hidden" name="{{ 'found_id' if mode == 'found' else 'lost_id' }}" value="{{selected_id}}"><b>仅看{{ '招领' if mode == 'found' else '失物' }} #{{selected_id}}</b>{% endif %}
-{{filters()}}<a href="{{match}}">查看全部{{ '招领' if mode == 'found' else '失物' }}</a>
-</div></form>
+<a href="{{url_for('match_page',mode=mode)}}">查看全部{{ '招领' if mode == 'found' else '失物' }}</a>
+</div>
+{% endif %}
+</form>
+<template id="match-card-template">
+  <article class="ai-result-card">
+    <a class="candidate">
+      <div class="photo">{{icon('box')}}</div>
+      <div class="lead-text"><b></b><small class="lead-place"></small><small class="lead-date"></small></div>
+      {{icon('chev')}}
+    </a>
+  </article>
+</template>
 {% for row in results %}{% set obj=row.item %}
 <article class="panel comparison">
 <div class="match-lost"><a href="{{url_for('detail',kind=row.kind,item_id=obj.id)}}">{{photo(obj)}}</a>
 <div><small>待匹配{{ '失物' if row.kind == 'lost' else '招领' }} · #{{obj.id}}</small><h2><a href="{{url_for('detail',kind=row.kind,item_id=obj.id)}}">{{obj.item_name}} {{icon('chev')}}</a></h2>
 <div class="info">{{obj.category}} · {{obj.location}} · {{obj.event_date}}</div><p>{{obj.description or '暂无描述'}}</p></div>
-<div class="ai-match-actions"><button type="button" class="btn ai-match-button" data-api-url="{{row.ai_match_url}}" data-results-id="ai-results-{{row.kind}}-{{obj.id}}">{{icon('ai')}}AI 多模态匹配</button>
-<span class="ai-match-status" aria-live="polite">优先复用服务端缓存特征；缺失时才在浏览器补算。结果只用于排序；新物品会进入下一次匹配。</span></div></div>
-<div class="ai-results hidden" id="ai-results-{{row.kind}}-{{obj.id}}" aria-live="polite"></div>
-<div class="candidates">{% for c in row.candidates %}{% set f=c.item %}
-<a class="candidate" href="{{url_for('detail',kind=c.kind,item_id=f.id)}}">{{photo(f)}}<div><b>{{f.item_name}}</b><span class="tag">{{ '失物' if c.kind == 'lost' else '招领' }}</span><div class="score">规则分 {{c.score}}</div><small>{{f.location}} · {{f.event_date}}</small><p>{{c.reasons}}</p></div></a>
-{% else %}<p>当前分数下暂无候选。可降低分数或尝试 AI 匹配。</p>{% endfor %}</div>
-</article>{% else %}<div class="empty-box">暂无符合条件的{{ '失物' if mode == 'lost' else '招领' }}信息。<a href="{{match}}">清除筛选</a></div>{% endfor %}
+<div class="ai-match-actions">
+  {% set rid = 'ai-results-' ~ row.kind ~ '-' ~ obj.id %}
+  <button type="button" class="btn ai-match-button" data-api-url="{{row.ai_match_url}}" data-results-id="{{rid}}" aria-controls="{{rid}}">{{icon('ai')}}<span>AI 智能匹配</span></button>
+  <span class="ai-match-status" role="status"></span>
+</div></div>
+<div class="match-leads" id="{{rid}}">
+  <div class="candidates">
+  {% for c in row.candidates %}{% set f=c.item %}
+    <a class="candidate" href="{{url_for('detail',kind=c.kind,item_id=f.id)}}">
+      {{photo(f)}}<div class="lead-text"><b>{{f.item_name}}</b><small>{{f.location or '地点待确认'}}</small><small>{{f.event_date or '日期待确认'}}</small></div>{{icon('chev')}}
+    </a>
+  {% else %}<p class="leads-empty">暂时没有相似物品，可以试试 AI 智能匹配。</p>{% endfor %}
+  </div>
+</div>
+</article>{% else %}<div class="empty-box">暂无符合条件的{{ '失物' if mode == 'lost' else '招领' }}信息。<a href="{{url_for('match_page',mode=mode)}}">清除筛选</a></div>{% endfor %}
 {{pages(pager)}}
 <script type="module">
 const buttons = document.querySelectorAll('.ai-match-button');
@@ -53,9 +71,9 @@ async function startAI(event) {
     const button = event.currentTarget;
     const notice = button.closest('.match-lost').querySelector('.ai-match-status');
     buttons.forEach(b => b.disabled = true);
-    notice.textContent = '正在加载 AI 组件…';
+    notice.textContent = '正在准备匹配…';
     try {
-        await import({{url_for('static',filename='js/ai-match.js',v='phase5-policy1')|tojson}});
+        await import({{url_for('static',filename='js/ai-match.js',v='v6-match3')|tojson}});
         buttons.forEach(b => {
             b.removeEventListener('click',startAI);
             b.disabled = false;
@@ -63,7 +81,7 @@ async function startAI(event) {
         button.click();
     } catch {
         buttons.forEach(b => b.disabled = false);
-        notice.textContent = 'AI 组件暂时无法加载，请检查网络并刷新。仍可查看下方规则匹配结果。';
+        notice.textContent = '暂时无法加载，请检查网络后重试。';
     }
 }
 buttons.forEach(b => b.addEventListener('click',startAI));

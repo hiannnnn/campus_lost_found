@@ -1,53 +1,14 @@
 {% extends "base.html" %}
 
-{% block title %}我的发布与消息{% endblock %}
+{% block title %}我的发布{% endblock %}
 
 {% block content %}
-{% set unread_count = notifications|selectattr('is_unread')|list|length %}
 <div class="panel form-panel">
     <div class="panel-header">
-        <h2>{{icon('user')}} 我的发布与消息</h2>
+        <h2>{{icon('user')}} 我的发布</h2>
     </div>
 
-    <p class="help-text">使用信息 ID 和管理码验证发布后，可以编辑内容、修改状态、处理认领申请和查看匹配消息。请妥善保管管理码。</p>
-
-    {% if inbox_unavailable %}<p role="alert">部分消息暂时无法读取。<a href="{{manage}}">重新加载</a></p>{% endif %}
-    {% if notifications %}
-    <div class="inbox-head">
-        <h3>新匹配消息 <span class="badge">{{ unread_count }} 条未读</span></h3>
-        <form method="post" action="{{ url_for('mark_all_notifications_read') }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button class="btn btn-secondary btn-small" type="submit">全部标为已读</button>
-        </form>
-    </div>
-    <div class="notice-list">
-        {% for n in notifications %}
-        <article class="notice {% if n.is_unread %}unread{% endif %}">
-            <div class="notice-head"><strong>{{ n.title }}</strong><time datetime="{{ n.created_at }}">{{ (n.created_at or '')[:16]|replace('T',' ') }}</time></div>
-            <p>{{ n.body }}</p>
-            {% if n.candidate %}
-            <a class="notice-candidate" href="{{ url_for('detail', kind=n.candidate_kind, item_id=n.candidate.id) }}">
-                {{ '失物' if n.candidate_kind == 'lost' else '招领' }} #{{ n.candidate.id }} · {{ n.candidate.item_name }}
-                · {{ n.candidate.location }} · {{ (n.candidate.event_date or '')[:10] }}
-            </a>
-            {% endif %}
-            <div class="notice-actions">
-                {% if n.candidate %}
-                <a class="btn btn-secondary btn-small" href="{{ url_for('detail', kind=n.candidate_kind, item_id=n.candidate.id) }}">查看{{ '失物' if n.candidate_kind == 'lost' else '招领' }}详情</a>
-                {% endif %}
-                {% if n.is_unread %}
-                <form method="post" action="{{ url_for('mark_notification_read', notification_id=n.id) }}">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button class="btn btn-primary btn-small" type="submit">标记已读</button>
-                </form>
-                {% else %}<span class="help-text">已读</span>{% endif %}
-            </div>
-        </article>
-        {% endfor %}
-    </div>
-    {% elif not inbox_unavailable %}
-    <p class="help-text">暂无新匹配消息。发布新物品或查询自己的发布后，系统会在新物品发布时动态生成匹配通知。</p>
-    {% endif %}
+    <p class="help-text">使用信息 ID 和管理码验证发布后，可以编辑内容、修改状态和处理认领申请。请妥善保管管理码。</p>
 </div>
 
 {% include 'claims.html' %}

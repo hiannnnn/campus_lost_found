@@ -1,24 +1,44 @@
-import {
-  pipeline,
-  env
-} from "https://unpkg.com/@huggingface/transformers@4.3.1";
-
-env.remoteHost = `${window.location.origin}/model-proxy/`;
-env.useBrowserCache = true;
-env.allowLocalModels = false;
-
 import { createModelFetch } from "./model-download.js";
 
+const TRANSFORMERS_URL =
+  "https://unpkg.com/@huggingface/transformers@4.3.1";
+
 let activeStatus = null;
-env.fetch = createModelFetch(env.fetch || window.fetch.bind(window), {
-  origin: window.location.origin,
-  onProgress: ({ url, loaded, total }) => {
-    if (!activeStatus) return;
-    const label = url.includes("paraphrase-multilingual") ? "文本" : "视觉";
-    activeStatus.textContent =
-      "正在下载" + label + "模型：" + Math.floor(loaded / total * 100) + "%……";
+let transformersPromise = null;
+
+// 只有真正需要补算特征时才加载 Transformers.js；缓存命中时连库都不下载。
+async function loadTransformers() {
+  if (!transformersPromise) {
+    transformersPromise = import(TRANSFORMERS_URL)
+      .then(mod => {
+        const { env } = mod;
+        env.remoteHost = `${window.location.origin}/model-proxy/`;
+        env.useBrowserCache = true;
+        env.allowLocalModels = false;
+        env.fetch = createModelFetch(
+          env.fetch || window.fetch.bind(window),
+          {
+            origin: window.location.origin,
+            onProgress: ({ url, loaded, total }) => {
+              if (!activeStatus) return;
+              const label = url.includes("paraphrase-multilingual")
+                ? "文本"
+                : "视觉";
+              activeStatus.textContent =
+                "正在下载" + label + "模型：" +
+                Math.floor(loaded / total * 100) + "%……";
+            }
+          }
+        );
+        return mod;
+      })
+      .catch(error => {
+        transformersPromise = null;
+        throw error;
+      });
   }
-});
+  return transformersPromise;
+}
 
 const IMAGE_MODEL = "Xenova/dinov2-small";
 const TEXT_MODEL = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
@@ -32,6 +52,12 @@ const TEXT_LOW = 0.55;
 const TEXT_HIGH = 0.95;
 const VISION_LOW = 0.20;
 const VISION_HIGH = 0.85;
+
+// B* 可选路径：标准中心裁剪（短边 256→中心 224）的 DINOv2 全局 CLS，
+// 与 adaptive_v1 的 std 特征口径一致；默认 v4 不启用。
+const STD_MODEL_VERSION = "dinov2-small-std256c224+v1";
+const B_STAR_LAMBDA = 0.5;
+const B_STAR_B = 10.2168956;
 
 // 视觉分：DINOv2 patch 局部匹配为主，CLS 全局向量只作兜底。
 // 统一把原图按比例放进 224 内容区，再嵌入 256 画布，避免中心裁剪切掉主体。
@@ -78,10 +104,11 @@ function csrfToken() {
 
 const zh = {
   loadingModels: "正在加载视觉与文本 AI 模型……",
+  cacheOnly: "缓存已命中，正在排序……",
   fetching: "正在获取候选招领记录……",
   done: "多模态重排完成。分数是实验性排序指标，不是物品相同的概率。",
-  noCandidates: "没有可用的候选招领记录。",
-  truncated: "本次保留规则前 30 条，另外从语义前 10 条中补充未重复的物品。",
+  noCandidates: "没有可用的候选记录。",
+  truncated: "候选较多，本次只展示初筛后参与重排的物品。",
   imageUnavailable: "图片特征不可用，已按其他可用分数降级计算。",
   noImage: "无图片",
   fused: "融合分数",
@@ -102,31 +129,39 @@ function setHtmlStatus(element, html) {
   element.innerHTML = html;
 }
 
-function getImagePipeline() {
+async function getImagePipeline() {
   if (!imagePipelinePromise) {
-    imagePipelinePromise = pipeline(
-      "image-feature-extraction",
-      IMAGE_MODEL,
-      { device: "wasm", dtype: "q8" }
-    ).catch(error => {
-      imagePipelinePromise = null;
-      throw error;
-    });
+    imagePipelinePromise = loadTransformers()
+      .then(({ pipeline }) =>
+        pipeline(
+          "image-feature-extraction",
+          IMAGE_MODEL,
+          { device: "wasm", dtype: "q8" }
+        )
+      )
+      .catch(error => {
+        imagePipelinePromise = null;
+        throw error;
+      });
   }
 
   return imagePipelinePromise;
 }
 
-function getTextPipeline() {
+async function getTextPipeline() {
   if (!textPipelinePromise) {
-    textPipelinePromise = pipeline(
-      "feature-extraction",
-      TEXT_MODEL,
-      { device: "wasm", dtype: "q8" }
-    ).catch(error => {
-      textPipelinePromise = null;
-      throw error;
-    });
+    textPipelinePromise = loadTransformers()
+      .then(({ pipeline }) =>
+        pipeline(
+          "feature-extraction",
+          TEXT_MODEL,
+          { device: "wasm", dtype: "q8" }
+        )
+      )
+      .catch(error => {
+        textPipelinePromise = null;
+        throw error;
+      });
   }
 
   return textPipelinePromise;
@@ -460,24 +495,40 @@ function patchSimilarity(a, b) {
   };
 }
 
-async function getImageAnalysis(url, extractor) {
+function imageToDataUrl(image) {
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) throw new Error("图片尺寸无效。");
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d").drawImage(image, 0, 0, width, height);
+  return canvas.toDataURL("image/jpeg", 0.95);
+}
+
+async function getImageAnalysis(url, extractor, view = "lb") {
   if (!url) return null;
 
-  if (imageAnalysisCache.has(url)) {
-    return imageAnalysisCache.get(url);
+  const cacheKey = `${view}:${url}`;
+  if (imageAnalysisCache.has(cacheKey)) {
+    return imageAnalysisCache.get(cacheKey);
   }
 
   const image = await loadImageElement(url);
-  const canvas = buildLetterboxCanvas(image);
-  const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+  // lb：完整图补边 256 画布；std：原图直接交给 DINOv2 处理器做短边 256 中心裁剪 224。
+  const isStd = view === "std";
+  const canvas = isStd ? null : buildLetterboxCanvas(image);
+  const dataUrl = isStd
+    ? imageToDataUrl(image)
+    : canvas.toDataURL("image/jpeg", 0.92);
   const output = await extractor(dataUrl);
   const feature = imageOutputToFeature(output);
   const analysis = {
     cls: feature.cls,
-    patches: feature.patches,
-    patchCount: feature.patchCount,
+    patches: isStd ? null : feature.patches,
+    patchCount: isStd ? 0 : feature.patchCount,
     hiddenSize: feature.hiddenSize,
-    color: imageColorStats(canvas)
+    color: isStd ? null : imageColorStats(canvas)
   };
 
   if (imageAnalysisCache.size >= IMAGE_CACHE_LIMIT) {
@@ -485,7 +536,7 @@ async function getImageAnalysis(url, extractor) {
     imageAnalysisCache.delete(oldest);
   }
 
-  imageAnalysisCache.set(url, analysis);
+  imageAnalysisCache.set(cacheKey, analysis);
   return analysis;
 }
 
@@ -593,6 +644,36 @@ function compareImageAnalyses(
     confidence: "medium",
     usable: visualScore !== null,
     score: visualScore
+  };
+}
+
+// 第二阶段 B 方案：线上统一只比较完整图 DINOv2 全局 CLS，不混颜色、不做局部 patch。
+// 与后端 _vision_similarity（0.20–0.85 线性映射）保持一致；0.00 是有效分数。
+function compareGlobalVision(lostAnalysis, foundAnalysis) {
+  const clsCosine = cosine(
+    lostAnalysis.cls,
+    foundAnalysis.cls
+  );
+  const globalScore = scaleSimilarity(
+    clsCosine,
+    VISION_LOW,
+    VISION_HIGH
+  );
+
+  return {
+    cls: clsCosine,
+    raw: clsCosine,
+    localRaw: null,
+    localScore: null,
+    topMean: null,
+    matchRate: null,
+    colorRaw: null,
+    colorUsed: false,
+    colorScore: null,
+    mode: "global",
+    confidence: "medium",
+    usable: globalScore !== null,
+    score: globalScore
   };
 }
 
@@ -719,7 +800,8 @@ function fuse(
   textScore,
   visualScore,
   penalty,
-  visualUsable = true
+  visualUsable = true,
+  options = {}
 ) {
   const components = [
     [ATTRIBUTE_WEIGHT, attributeScore],
@@ -740,10 +822,29 @@ function fuse(
     0
   );
 
-  const base = components.reduce(
+  let base = components.reduce(
     (sum, item) => sum + item[0] * item[1],
     0
   ) / weightSum;
+
+  if (options.bstar) {
+    // M2：查询侧可比较但候选缺失的通道权重（0.4/0.3/0.3），对高分段收缩。
+    const total = ATTRIBUTE_WEIGHT + TEXT_WEIGHT +
+      (options.queryHasImage ? VISION_WEIGHT : 0);
+    const missing =
+      (Number.isFinite(attributeScore) ? 0 : ATTRIBUTE_WEIGHT) +
+      (Number.isFinite(textScore) ? 0 : TEXT_WEIGHT) +
+      (options.queryHasImage && !(visualUsable && Number.isFinite(visualScore))
+        ? VISION_WEIGHT
+        : 0);
+    const missingWeight = total > 0 ? missing / total : 0;
+    if (missingWeight > 0) {
+      const bConst = Number.isFinite(Number(options.bConst)) && options.bConst !== null
+        ? Number(options.bConst) : B_STAR_B;
+      base = base - B_STAR_LAMBDA * missingWeight *
+        Math.max(0, base - bConst);
+    }
+  }
 
   return {
     base,
@@ -823,6 +924,144 @@ function addVote(card, response, candidate) {
   }
 }
 
+const CONFIDENCE_MIN_SCORE = 70;
+const CONFIDENCE_MIN_GAP = 10;
+const CONFIDENCE_VISUAL_MIN = 70;
+const CONFIDENCE_TEXT_MIN = 70;
+const CONFIDENCE_ATTRIBUTE_MIN = 80;
+
+function hasTypeConflict(candidate) {
+  return (candidate?.penalty_reasons || []).some(reason =>
+    String(reason).includes("类型冲突")
+  );
+}
+
+// 与后端 _confidence_for_ranked 同一套阈值；服务端 pending 时由前端补算。
+function computeConfidence(ranked) {
+  if (!ranked.length) {
+    return {
+      level: "none",
+      label: "暂无可用候选",
+      reason: "当前没有符合条件且未被认领/找回的候选物品。"
+    };
+  }
+
+  const top1 = ranked[0];
+  const top2 = ranked.length > 1 ? ranked[1] : null;
+  const score1 = Number(top1.fused_score) || 0;
+  const score2 = top2 ? Number(top2.fused_score) || 0 : null;
+  const gap = score2 !== null
+    ? Math.round((score1 - score2) * 100) / 100
+    : null;
+  const visualOk = Boolean(top1.visual_used) &&
+    top1.visual_score !== null &&
+    top1.visual_score !== undefined &&
+    Number(top1.visual_score) >= CONFIDENCE_VISUAL_MIN;
+  const textOk = top1.text_score !== null &&
+    top1.text_score !== undefined &&
+    Number(top1.text_score) >= CONFIDENCE_TEXT_MIN;
+  const attrOk = top1.attribute_score !== null &&
+    top1.attribute_score !== undefined &&
+    Number(top1.attribute_score) >= CONFIDENCE_ATTRIBUTE_MIN;
+  const typeConflict = hasTypeConflict(top1);
+
+  let level;
+  let label;
+  let reason;
+  const clean = !typeConflict && !Number(top1.conflict_penalty || 0) && !top1.penalty_reasons?.length;
+  const corroborated =
+    (visualOk && top1.text_score >= 35) ||
+    (top1.visual_used && top1.visual_score >= 35 && top1.text_score >= 85) ||
+    (top1.visual_mode === "missing_image" && top1.text_score >= 90 && top1.attribute_score >= 90);
+  if (gap !== null && gap >= CONFIDENCE_MIN_GAP &&
+      score1 >= CONFIDENCE_MIN_SCORE && clean && corroborated) {
+    level = "high";
+    label = "较可信的候选";
+    reason = "多项证据一致，且第一名明显领先。请继续核对物品细节。";
+  } else if (
+    score1 >= 45 &&
+    !typeConflict &&
+    (visualOk || textOk || attrOk)
+  ) {
+    level = "medium";
+    label = "供核对的候选";
+    reason = "有一定证据，但分数或领先幅度有限，建议核对图片与描述后再联系。";
+  } else {
+    level = "low";
+    label = "证据不足，仅供参考";
+    reason = "候选分数偏低、证据不足或存在类型冲突，暂不建议直接认定。";
+  }
+
+  if (!top2) reason = "只有一个候选，无法比较领先幅度。请核对细节后再联系。";
+  return {
+    level,
+    label,
+    reason,
+    top1: {
+      id: top1.id,
+      item_name: top1.item_name,
+      fused_score: Math.round(score1 * 100) / 100
+    },
+    top2: top2
+      ? {
+          id: top2.id,
+          item_name: top2.item_name,
+          fused_score: Math.round(score2 * 100) / 100
+        }
+      : null,
+    gap,
+    visual_ok: visualOk,
+    text_ok: textOk,
+    attribute_ok: attrOk,
+    type_conflict: typeConflict
+  };
+}
+
+function renderConfidence(container, confidence, ranked) {
+  const banner = document.createElement("div");
+  banner.className = "confidence-banner " + confidence.level;
+  banner.dataset.level = confidence.level;
+  banner.setAttribute("role", "status");
+
+  const title = document.createElement("strong");
+  title.textContent = confidence.label;
+  banner.appendChild(title);
+
+  const detail = document.createElement("span");
+  let text = confidence.reason;
+  if (confidence.level !== "none" && ranked.length) {
+    const pieces = [];
+    if (confidence.top1) {
+      pieces.push(
+        "首候选：" +
+        (confidence.top1.item_name || "未命名物品") +
+        "（" + confidence.top1.fused_score.toFixed(2) + " 分）"
+      );
+    }
+    if (confidence.top2) {
+      pieces.push(
+        "第二名：" +
+        (confidence.top2.item_name || "未命名物品") +
+        "（" + confidence.top2.fused_score.toFixed(2) + " 分）"
+      );
+    }
+    if (confidence.gap !== null && confidence.gap !== undefined) {
+      pieces.push(
+        confidence.top2
+          ? "分差 " + Number(confidence.gap).toFixed(2)
+          : "仅一个候选"
+      );
+    }
+    text += " " + pieces.join("；") + "。";
+    if (confidence.level === "low") {
+      text += "暂不建议直接认定；可展开其余候选核对。";
+    }
+  }
+  detail.textContent = text;
+  banner.appendChild(detail);
+  container.appendChild(banner);
+}
+
 function renderResults(container, ranked, response) {
   container.replaceChildren();
   container.classList.remove("hidden");
@@ -831,10 +1070,29 @@ function renderResults(container, ranked, response) {
   heading.textContent = "AI 多模态重排结果";
   container.appendChild(heading);
 
+  if (response.experiment_mode || response.policy_fallback) {
+    const badge = document.createElement("p");
+    badge.className = "ai-match-note ai-match-experiment";
+    badge.textContent = response.policy_fallback
+      ? "实验模式：请求的排序方案 " + (response.requested_rank || "") +
+        " 当前不可用（" + response.policy_fallback + "），已回退到 " +
+        (response.rank_mode || "") + "。仅本次浏览生效，通知与其他访客仍使用服务端默认 " +
+        (response.server_default_rank_mode || "v4") + "。"
+      : "实验模式：当前只对本次浏览生效（" + response.rank_mode +
+        "），通知、后台重算与其他访客仍使用服务端默认 " +
+        (response.server_default_rank_mode || "v4") + "。";
+    container.appendChild(badge);
+  }
+
   const note = document.createElement("p");
   note.className = "ai-match-note";
+  const visualNote = (response.rank_mode === "bstar" || response.rank_mode === "h")
+    ? "标准中心裁剪 DINOv2 全局余弦（0.20–0.85 线性映射，按缺失证据收缩）"
+    : "完整图 DINOv2 全局余弦（0.20–0.85 线性映射）";
   note.textContent =
-    "分数是实验性排序指标，不是物品相同的概率。视觉分以 DINOv2 局部块匹配为主，并结合颜色证据；置信不足时会标为“弱”且不参与融合。";
+    "分数是实验性排序指标，不是物品相同的概率。线上视觉分采用" +
+    visualNote +
+    "；优先复用服务端特征，缺失时由浏览器补算，0.00 也是有效分数。";
   container.appendChild(note);
 
   const cache = response.feature_cache;
@@ -844,14 +1102,23 @@ function renderResults(container, ranked, response) {
     cacheNote.textContent =
       "特征缓存已启用：查询项" +
       (cache.query_cached ? "已命中" : "未命中") +
-      "，候选命中 " +
+      "；候选已命中 " +
       cache.candidate_cached +
       "/" +
       response.candidates.length +
       (cache.semantic_added
-        ? "，语义补充 " + cache.semantic_added + " 条"
+        ? "（语义补充 " + cache.semantic_added + " 条）"
         : "") +
-      "，复用文本评分 " + (cache.text_reused || 0) + " 条。图片局部特征仍在本机比较。";
+      (cache.visual_scanned ? "（视觉补充 " + cache.visual_added + " 条）" : "") +
+      (response.policy?.mini_share ? "；文本融合 M3E " +
+        Math.round(100 * (1 - response.policy.mini_share)) + "%、MiniLM " +
+        Math.round(100 * response.policy.mini_share) + "%" : "") +
+      "；复用文本 " + (cache.text_reused || 0) + " 条、视觉 " +
+      (cache.visual_reused || 0) + " 条" +
+      (cache.visual_need_media
+        ? "，仍需补算视觉 " + cache.visual_need_media + " 条"
+        : "") +
+      "。";
   } else {
     cacheNote.textContent =
       cache?.writable
@@ -863,9 +1130,15 @@ function renderResults(container, ranked, response) {
   if (response.truncated) {
     const limited = document.createElement("p");
     limited.className = "ai-match-note";
-    limited.textContent = zh.truncated + " 本次共比较 " + response.candidates.length + " 条。";
+    limited.textContent =
+      "候选较多：本次只比较 " + response.candidates.length +
+      " 条（规则前 30 + 语义补充" + (cache?.visual_scanned ? " + 视觉补充" : "") + "），未展示全部 " +
+      (response.candidate_total ?? "更多") + " 条。";
     container.appendChild(limited);
   }
+
+  const confidence = computeConfidence(ranked);
+  renderConfidence(container, confidence, ranked);
 
   if (!ranked.length) {
     const empty = document.createElement("p");
@@ -877,7 +1150,7 @@ function renderResults(container, ranked, response) {
   const list = document.createElement("div");
   list.className = "ai-result-list";
 
-  ranked.slice(0, 5).forEach((candidate, index) => {
+  const appendCard = (candidate, index) => {
     const card = document.createElement("article");
     card.className = "ai-result-card";
 
@@ -950,13 +1223,21 @@ function renderResults(container, ranked, response) {
             : "颜色未启用"
         );
       } else {
-        evidence.push("全局余弦 " + Number(details.cls).toFixed(2));
+        const clsText =
+          details.cls === null || details.cls === undefined
+            ? "-"
+            : Number(details.cls).toFixed(2);
+        evidence.push(
+          "全局余弦 " + clsText +
+          (details.mode === "cached" ? "（缓存复用）" : "")
+        );
       }
 
       const confidenceLabels = {
         high: "高",
         medium: "中",
-        low: "低"
+        low: "低",
+        cached: "缓存"
       };
       evidence.push(
         "置信 " +
@@ -1002,16 +1283,49 @@ function renderResults(container, ranked, response) {
     card.appendChild(link);
     addVote(card,response,candidate);
     list.appendChild(card);
-  });
+  };
+
+  ranked.slice(0, 5).forEach(appendCard);
 
   container.appendChild(list);
+
+  if (ranked.length > 5) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "btn btn-secondary btn-small ai-more-btn";
+    more.textContent = "展开其余 " + (ranked.length - 5) + " 个候选";
+    more.onclick = () => {
+      more.remove();
+      ranked.slice(5).forEach((candidate, offset) =>
+        appendCard(candidate, offset + 5)
+      );
+    };
+    container.appendChild(more);
+  }
 }
 
-function rememberFeatureDraft(item, kind, ticket, analysis, nameVector, descriptionVector) {
+function rememberFeatureDraft(
+  item,
+  kind,
+  ticket,
+  analysis,
+  nameVector,
+  descriptionVector,
+  options = {}
+) {
   if (!item || !kind || !ticket || !item.id) return;
-  if (item.text_cached && (item.image_cached || !item.image_url)) return;
-  if (item.image_cached) analysis = null;
-  if (item.text_cached) {
+  const view = options.view === "std" ? "std" : "lb";
+  const visualCached = Number.isFinite(item.cached_visual_score);
+  const needsText = !item.text_cached;
+  // image_cached 只在当前特征行确有图片向量时为 true；缓存视觉分缺失可能
+  // 只是查询项缺图，不代表候选需要重复写回。
+  const imageCached = view === "std"
+    ? Boolean(item.image_std_cached)
+    : Boolean(item.image_cached);
+  const needsImage = Boolean(item.image_url) && !imageCached;
+  if (!needsText && !needsImage) return;
+  if (visualCached || !needsImage) analysis = null;
+  if (!needsText) {
     nameVector = null;
     descriptionVector = null;
   }
@@ -1025,11 +1339,14 @@ function rememberFeatureDraft(item, kind, ticket, analysis, nameVector, descript
     feature_ticket: String(ticket)
   };
 
-  if (analysis?.cls?.length) {
+  if (view === "std" && analysis?.cls?.length) {
+    draft.image_embedding_std = Array.from(analysis.cls);
+    draft.std_model_version = STD_MODEL_VERSION;
+  } else if (analysis?.cls?.length) {
     draft.image_embedding = Array.from(analysis.cls);
   }
 
-  if (analysis?.color) {
+  if (view === "lb" && analysis?.color) {
     const histogram = Array.from(analysis.color.histogram || []);
     const chroma = Number(analysis.color.chromaFraction);
     if (histogram.length === 12 && Number.isFinite(chroma)) {
@@ -1047,6 +1364,7 @@ function rememberFeatureDraft(item, kind, ticket, analysis, nameVector, descript
 
   if (
     !draft.image_embedding &&
+    !draft.image_embedding_std &&
     !draft.name_embedding &&
     !draft.description_embedding
   ) {
@@ -1078,7 +1396,7 @@ async function flushFeatureDrafts() {
     try {
       const response = await fetch("/api/features", {
         method: "POST",
-        signal: AbortSignal.timeout(13000),
+        signal: AbortSignal.timeout(30000),
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": csrfToken()
@@ -1107,6 +1425,9 @@ async function flushFeatureDrafts() {
 async function scoreCandidate(query, candidate, models, context = {}) {
   const queryKind = context.queryKind || "lost";
   const candidateKind = context.candidateKind || "found";
+  const rankMode = context.rankMode || "v4";
+  const isBStar = rankMode === "bstar" || rankMode === "h";
+  const view = isBStar ? "std" : "lb";
 
   let textScore = null;
   let nameRaw = null;
@@ -1126,6 +1447,12 @@ async function scoreCandidate(query, candidate, models, context = {}) {
   // Reuse server-side similarity computed from current item embeddings only.
   if (Number.isFinite(candidate.cached_text_score)) {
     textScore = candidate.cached_text_score;
+  } else if (
+    isBStar &&
+    candidate.text_used === true &&
+    Number.isFinite(candidate.text_score)
+  ) {
+    textScore = candidate.text_score;
   } else if (models.text) {
     try {
       semantic = await semanticTextScore(
@@ -1147,8 +1474,29 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     }
   }
 
-  // 视觉模型
+  // 视觉：B 方案优先复用服务端全局 CLS 缓存分；0.00 也是有效缓存分。
   if (
+    candidate.visual_mode === "cached" &&
+    Number.isFinite(candidate.cached_visual_score)
+  ) {
+    visualScore = candidate.cached_visual_score;
+    visualRaw = Number.isFinite(candidate.cached_visual_raw)
+      ? candidate.cached_visual_raw
+      : null;
+    visualUsed = true;
+    visualDetails = {
+      mode: "cached",
+      localRaw: null,
+      topMean: null,
+      matchRate: null,
+      colorCos: null,
+      colorUsed: false,
+      cls: visualRaw,
+      confidence: "cached"
+    };
+  } else if (candidate.visual_mode === "missing_image") {
+    visualReason = !query.image_url ? "查询项未提供图片" : "候选未提供图片";
+  } else if (
     models.image &&
     query.image_url &&
     candidate.image_url
@@ -1156,18 +1504,19 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     try {
       queryAnalysis = await getImageAnalysis(
         query.image_url,
-        models.image
+        models.image,
+        view
       );
 
       candidateAnalysis = await getImageAnalysis(
         candidate.image_url,
-        models.image
+        models.image,
+        view
       );
 
-      const visual = compareImageAnalyses(
+      const visual = compareGlobalVision(
         queryAnalysis,
-        candidateAnalysis,
-        query.color
+        candidateAnalysis
       );
 
       visualRaw = visual.raw;
@@ -1200,7 +1549,8 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     query.feature_ticket,
     queryAnalysis,
     semantic?.nameVectorA,
-    semantic?.descriptionVectorA
+    semantic?.descriptionVectorA,
+    { view }
   );
   rememberFeatureDraft(
     candidate,
@@ -1208,7 +1558,8 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     candidate.feature_ticket,
     candidateAnalysis,
     semantic?.nameVectorB,
-    semantic?.descriptionVectorB
+    semantic?.descriptionVectorB,
+    { view }
   );
 
   const fused = fuse(
@@ -1216,7 +1567,12 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     textScore,
     visualScore,
     candidate.conflict_penalty,
-    visualUsed
+    visualUsed,
+    {
+      bstar: isBStar,
+      bConst: rankMode === "h" ? 13.0572 : 10.2168956,
+      queryHasImage: Boolean(query.image_url)
+    }
   );
 
   return {
@@ -1230,11 +1586,28 @@ async function scoreCandidate(query, candidate, models, context = {}) {
     visual_score: visualScore,
     visual_used: visualUsed,
     visual_details: visualDetails,
-    visual_mode: visualDetails ? visualDetails.mode : null,
+    visual_mode: visualDetails
+      ? visualDetails.mode
+      : (candidate.visual_mode || null),
     visual_confidence: visualDetails ? visualDetails.confidence : null,
     base_fused_score: fused.base,
-    fused_score: fused.final
+    fused_score: Number(fused.final.toFixed(2))
   };
+}
+
+function candidateNeedsImage(query, candidate) {
+  if (
+    candidate.visual_mode === "cached" ||
+    candidate.visual_mode === "missing_image"
+  ) {
+    return false;
+  }
+  if (candidate.visual_mode === "needs_image") return true;
+  return Boolean(
+    query.image_url &&
+    candidate.image_url &&
+    !Number.isFinite(candidate.cached_visual_score)
+  );
 }
 
 async function runForButton(button) {
@@ -1282,16 +1655,25 @@ async function runForButton(button) {
       throw lastApiError || new Error("候选请求失败");
     }
 
-    const query = payload.query || payload.lost || payload.found;
-    const queryKind = payload.query_kind || (payload.lost ? "lost" : "found");
-    const candidateKind =
+    if (payload.feature_cache?.read_failed && payload.candidates?.length) {
+      throw new Error("AI 特征读取暂时失败，请稍后重试");
+    }
+    let query = payload.query || payload.lost || payload.found;
+    let queryKind = payload.query_kind || (payload.lost ? "lost" : "found");
+    let candidateKind =
       payload.candidate_kind || (queryKind === "lost" ? "found" : "lost");
+    let rankMode = payload.rank_mode || "v4";
+    let isBStar = rankMode === "bstar" || rankMode === "h";
+    let view = isBStar ? "std" : "lb";
 
     if (!query) {
       throw new Error("候选响应缺少查询物品信息");
     }
 
-    if (!payload.candidates?.length) {
+    if (!Array.isArray(payload.candidates)) {
+      throw new Error("候选数据不完整，请重试");
+    }
+    if (!payload.candidates.length) {
       renderResults(container, [], payload);
 
       if (status) {
@@ -1301,12 +1683,79 @@ async function runForButton(button) {
       return;
     }
 
+    // 查询项缺图片向量、但候选已有缓存时：只补查询项，保存后重取候选结果，
+    // 避免为了补一张查询图而重新推理全部候选图片。
+    const queryVisualCached = isBStar
+      ? query.image_std_cached === true
+      : query.image_cached === true;
+    const anyCandidateVisual = payload.candidates.some(candidate =>
+      isBStar
+        ? candidate.image_std_cached === true
+        : candidate.image_cached === true
+    );
+    if (query.image_url && !queryVisualCached && anyCandidateVisual) {
+      try {
+        if (status) status.textContent = "正在补算查询项图片特征并保存缓存……";
+        const imageModel = await getImagePipeline();
+        const queryAnalysis = await getImageAnalysis(
+          query.image_url,
+          imageModel,
+          view
+        );
+        rememberFeatureDraft(
+          query,
+          queryKind,
+          query.feature_ticket,
+          queryAnalysis,
+          null,
+          null,
+          { view }
+        );
+        const flushed = await flushFeatureDrafts();
+        if (flushed.saved > 0) {
+          if (status) status.textContent = "查询项特征已保存，正在复用缓存重排……";
+          const refreshed = await fetch(button.dataset.apiUrl, {
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(34000)
+          });
+          const refreshedBody = await refreshed.json().catch(() => ({}));
+          if (
+            refreshed.ok &&
+            !refreshedBody?.feature_cache?.read_failed &&
+            refreshedBody?.query &&
+            refreshedBody?.candidates?.length
+          ) {
+            payload = refreshedBody;
+            query = payload.query || payload.lost || payload.found;
+            queryKind = payload.query_kind || (payload.lost ? "lost" : "found");
+            candidateKind = payload.candidate_kind ||
+              (queryKind === "lost" ? "found" : "lost");
+            rankMode = payload.rank_mode || "v4";
+            isBStar = rankMode === "bstar" || rankMode === "h";
+            view = isBStar ? "std" : "lb";
+          }
+        }
+      } catch (error) {
+        console.warn("查询项视觉特征补算失败，回退到逐项补算：", error);
+      }
+    }
+
     if (status) {
       status.textContent = zh.loadingModels;
     }
 
     const needsText = payload.candidates.some(c => !Number.isFinite(c.cached_text_score));
-    const needsImage = query.image_url && payload.candidates.some(c => c.image_url);
+    const needsImage = payload.candidates.some(c => candidateNeedsImage(query, c));
+    const hasCachedChannel = payload.candidates.some(
+      c => Number.isFinite(c.cached_text_score) ||
+        Number.isFinite(c.cached_visual_score) ||
+        c.visual_mode === "cached"
+    );
+    if (status) {
+      status.textContent = needsText || needsImage
+        ? "正在加载所需补算模型……"
+        : "缓存已命中，正在排序……";
+    }
     const [imageResult, textResult] =
       await Promise.allSettled([
         needsImage ? getImagePipeline() : null,
@@ -1333,8 +1782,7 @@ async function runForButton(button) {
         : null
     };
 
-    if (!models.image && !models.text &&
-        !payload.candidates.some(c => Number.isFinite(c.cached_text_score))) {
+    if (!models.image && !models.text && !hasCachedChannel) {
       throw new Error(
         "视觉和文本模型都加载失败。" + loadErrors.join("；")
       );
@@ -1359,7 +1807,8 @@ async function runForButton(button) {
           models,
           {
             queryKind,
-            candidateKind
+            candidateKind,
+            rankMode
           }
         )
       );
@@ -1369,7 +1818,8 @@ async function runForButton(button) {
     ranked.sort(
       (a, b) =>
         b.fused_score - a.fused_score ||
-        b.rule_score - a.rule_score
+        b.rule_score - a.rule_score ||
+        (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0)
     );
 
     renderResults(container, ranked, payload);
@@ -1392,6 +1842,24 @@ async function runForButton(button) {
       item => item.visual_score !== null
     ).length;
 
+    const cachedTextCount = ranked.filter(
+      item => Number.isFinite(item.cached_text_score)
+    ).length;
+
+    const cachedVisualCount = ranked.filter(
+      item => Number.isFinite(item.cached_visual_score)
+    ).length;
+
+    const computedTextCount = ranked.filter(
+      item => item.text_score !== null &&
+        !Number.isFinite(item.cached_text_score)
+    ).length;
+
+    const computedVisualCount = ranked.filter(
+      item => item.visual_score !== null &&
+        !Number.isFinite(item.cached_visual_score)
+    ).length;
+
     const visualWeakCount = ranked.filter(
       item => item.visual_score !== null && item.visual_used === false
     ).length;
@@ -1406,8 +1874,9 @@ async function runForButton(button) {
     if (status) {
       status.textContent =
         zh.done +
-        `（文本：${textCount}/${ranked.length}，` +
-        `图片：${visualCount}/${ranked.length}` +
+        `（文本：${textCount}/${ranked.length}，视觉：${visualCount}/${ranked.length}；` +
+        `缓存复用 文本 ${cachedTextCount} / 视觉 ${cachedVisualCount}，` +
+        `本地补算 文本 ${computedTextCount} / 视觉 ${computedVisualCount}` +
         (visualWeakCount
           ? `，其中弱证据 ${visualWeakCount} 条未参与融合`
           : "") +

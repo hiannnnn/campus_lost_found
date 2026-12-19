@@ -166,6 +166,8 @@ input:focus,select:focus,textarea:focus{border-color:#4072ec;box-shadow:0 0 0 3p
 .match-lost h2{font-size:20px;margin-top:4px}.match-lost h2 .icon{width:16px}
 .ai-match-button{background:linear-gradient(110deg,#264fe9,#723aec);color:white;width:100%}
 .ai-match-status{display:block;font-size:12px;line-height:1.7;margin-top:7px;color:#61728e}
+.ai-policy-banner{margin:-8px 0 18px;padding:12px 16px;font-size:13px;line-height:1.7;border-left:4px solid #723aec;background:#f5f2ff;color:#3b2a6b;border-radius:10px}
+.ai-match-experiment{color:#5a3bc4;font-weight:600}
 .candidates,.ai-result-list{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:22px}
 .candidates{border-top:1px solid var(--line);padding-top:20px}
 .candidate{padding:14px;display:flex;align-items:flex-start;gap:12px;border-radius:12px}
@@ -303,3 +305,12 @@ input:focus,select:focus,textarea:focus{border-color:#4072ec;box-shadow:0 0 0 3p
   .notice-head{flex-direction:column;gap:2px}
   .notice-head span{white-space:normal}
 }
+
+/* 第二阶段：缓存复用、全局视觉与低置信度提示 */
+.confidence-banner{display:flex;flex-direction:column;gap:4px;margin:14px 0 4px;padding:12px 14px;border-radius:12px;border:1px solid #c9d8f5;background:#f4f8ff;font-size:13px;color:#2b4160;line-height:1.7}
+.confidence-banner strong{font-size:14px;font-weight:700}
+.confidence-banner.high{border-color:#9edcc8;background:#f1fbf7;color:#0b5a48}
+.confidence-banner.medium{border-color:#c9d8f5;background:#f4f8ff}
+.confidence-banner.low{border-color:#f0cf9a;background:#fff9ef;color:#7a4a00}
+.confidence-banner.none{border-color:#e2e8f0;background:#f7f9fc;color:#5b6b80}
+.ai-more-btn{margin-top:14px;width:100%}

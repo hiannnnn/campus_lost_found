@@ -2,15 +2,29 @@
 {% from 'ui.html' import photo,pages,filters with context %}
 {% block title %}智能匹配{% endblock %}
 {% block content %}
+{% if read_error %}
+<section class="panel" role="alert">
+  <h1>暂时无法加载匹配信息</h1>
+  <p>{{ read_error }}</p>
+  <a class="btn btn-primary" href="{{ request.full_path }}">重新加载</a>
+</section>
+{% else %}
 <div class="page-heading">
   <div><h1>{{icon('ai')}} 智能匹配</h1><p>先按名称、类别等信息筛选，再用 AI 比对照片和文字。支持双向匹配：失物找招领、招领找失主；分数只用于排序。</p></div>
   <div class="mode-tabs" role="tablist" aria-label="匹配方向">
-    <a class="mode-tab {% if mode == 'lost' %}active{% endif %}" href="{{ url_for('match_page', mode='lost', keyword=keyword or None, category=category or None) }}">{{icon('search')}}失物找招领</a>
-    <a class="mode-tab {% if mode == 'found' %}active{% endif %}" href="{{ url_for('match_page', mode='found', keyword=keyword or None, category=category or None) }}">{{icon('bag')}}招领找失主</a>
+    <a class="mode-tab {% if mode == 'lost' %}active{% endif %}" href="{{ url_for('match_page', mode='lost', keyword=keyword or None, category=category or None, rank=(requested_rank or rank_mode) if experiment_mode else None) }}">{{icon('search')}}失物找招领</a>
+    <a class="mode-tab {% if mode == 'found' %}active{% endif %}" href="{{ url_for('match_page', mode='found', keyword=keyword or None, category=category or None, rank=(requested_rank or rank_mode) if experiment_mode else None) }}">{{icon('bag')}}招领找失主</a>
   </div>
 </div>
+{% if experiment_mode or policy_fallback %}
+<div class="panel ai-policy-banner" role="status">
+  {% if policy_fallback %}实验模式：请求的排序方案（{{ requested_rank or '未知' }}）当前不可用（{{ policy_fallback }}），已回退到 <b>{{ rank_mode }}</b>。{% else %}实验模式：当前只对本次浏览生效（<b>{{ rank_mode }}</b>）。{% endif %}
+  通知、后台重算与其他访客仍使用服务端默认 <b>{{ server_default_rank_mode }}</b>。
+</div>
+{% endif %}
 <form class="panel filter-form" method="get" action="{{ url_for('match_page') }}">
 <input type="hidden" name="mode" value="{{ mode }}">
+{% if experiment_mode %}<input type="hidden" name="rank" value="{{ requested_rank or rank_mode }}">{% endif %}
 <div class="fields match-fields">
 <label class="field-search">{{icon('search')}}<input name="keyword" type="search" value="{{keyword}}" placeholder="查找{{ '失物' if mode == 'lost' else '招领' }}名称、描述或地点" aria-label="搜索"></label>
 <select name="category" aria-label="物品类别"><option value="">全部类别</option>{% for c in all_categories %}<option {% if category==c %}selected{% endif %}>{{c}}</option>{% endfor %}</select>
@@ -26,7 +40,7 @@
 <div><small>待匹配{{ '失物' if row.kind == 'lost' else '招领' }} · #{{obj.id}}</small><h2><a href="{{url_for('detail',kind=row.kind,item_id=obj.id)}}">{{obj.item_name}} {{icon('chev')}}</a></h2>
 <div class="info">{{obj.category}} · {{obj.location}} · {{obj.event_date}}</div><p>{{obj.description or '暂无描述'}}</p></div>
 <div class="ai-match-actions"><button type="button" class="btn ai-match-button" data-api-url="{{row.ai_match_url}}" data-results-id="ai-results-{{row.kind}}-{{obj.id}}">{{icon('ai')}}AI 多模态匹配</button>
-<span class="ai-match-status" aria-live="polite">首次使用需下载模型，建议使用 Wi-Fi。结果只用于排序；新物品会进入下一次匹配。</span></div></div>
+<span class="ai-match-status" aria-live="polite">优先复用服务端缓存特征；缺失时才在浏览器补算。结果只用于排序；新物品会进入下一次匹配。</span></div></div>
 <div class="ai-results hidden" id="ai-results-{{row.kind}}-{{obj.id}}" aria-live="polite"></div>
 <div class="candidates">{% for c in row.candidates %}{% set f=c.item %}
 <a class="candidate" href="{{url_for('detail',kind=c.kind,item_id=f.id)}}">{{photo(f)}}<div><b>{{f.item_name}}</b><span class="tag">{{ '失物' if c.kind == 'lost' else '招领' }}</span><div class="score">规则分 {{c.score}}</div><small>{{f.location}} · {{f.event_date}}</small><p>{{c.reasons}}</p></div></a>
@@ -41,7 +55,7 @@ async function startAI(event) {
     buttons.forEach(b => b.disabled = true);
     notice.textContent = '正在加载 AI 组件…';
     try {
-        await import({{url_for('static',filename='js/ai-match.js')|tojson}});
+        await import({{url_for('static',filename='js/ai-match.js',v='phase5-policy1')|tojson}});
         buttons.forEach(b => {
             b.removeEventListener('click',startAI);
             b.disabled = false;
@@ -54,4 +68,5 @@ async function startAI(event) {
 }
 buttons.forEach(b => b.addEventListener('click',startAI));
 </script>
+{% endif %}
 {% endblock %}

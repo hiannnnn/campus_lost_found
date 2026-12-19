@@ -1,0 +1,30 @@
+# 私密配置与本地数据
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite3
+items.xlsx
+*.log
+*.part
+.m3e/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# 模型/实验/构建缓存
+matching_precompute/
+matching_test/embedding_cache/
+audit_output/
+
+# 打包产物与本地归档
+*.zip
+demo_预计算/
+
+# 系统文件
+.DS_Store
+Thumbs.db
